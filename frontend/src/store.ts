@@ -1,5 +1,4 @@
 import { create } from 'zustand'
-import { persist } from 'zustand/middleware'
 import type { Automaton, Point, Simulation, Transition } from './model'
 
 type Snapshot = { automaton: Automaton; positions: Record<string, Point> }
@@ -13,7 +12,7 @@ type Store = {
   setTransitionCell: (source: string, symbol: string, targets: string[]) => void
   setSelection: (state: string | null, edge: string | null) => void; setInput: (input: string) => void
   setSimulation: (simulation: Simulation | null) => void; setBusy: (busy: boolean) => void
-  load: (automaton: Automaton, positions?: Record<string, Point>) => void; toggleTheme: () => void
+  load: (automaton: Automaton, positions?: Record<string, Point>) => void; resetHistory: () => void; toggleTheme: () => void
   undo: () => void; redo: () => void
 }
 
@@ -24,7 +23,7 @@ let edgeCounter = 0
 const snap = (s: Pick<Store, 'automaton' | 'positions'>): Snapshot => structuredClone({ automaton: s.automaton, positions: s.positions })
 const remember = (s: Pick<Store, 'automaton' | 'positions'>) => { history.push(snap(s)); if (history.length > 80) history.shift(); future.length = 0 }
 
-export const useStudio = create<Store>()(persist((set, get) => ({
+export const useStudio = create<Store>()((set, get) => ({
   automaton: initial, positions: { q0: { x: 320, y: 230 } }, selectedState: 'q0', selectedEdge: null,
   input: '01', simulation: null, busy: false, notice: null, dark: false,
   setNotice: notice => set({ notice }),
@@ -55,8 +54,9 @@ export const useStudio = create<Store>()(persist((set, get) => ({
   removeEdge: id => { const s = get(); remember(s); set({ automaton: { ...s.automaton, transitions: s.automaton.transitions.filter(e => e.id !== id) }, selectedEdge: null, simulation: null }) },
   setSelection: (selectedState, selectedEdge) => set({ selectedState, selectedEdge }),
   setInput: input => set({ input, simulation: null }), setSimulation: simulation => set({ simulation }), setBusy: busy => set({ busy }),
+  resetHistory: () => { history.length = 0; future.length = 0 },
   load: (automaton, positions) => { remember(get()); set({ automaton, positions: positions ?? Object.fromEntries(automaton.states.map((state, i) => [state.id, { x: 120 + (i % 3) * 120, y: 120 + Math.floor(i / 3) * 130 }])), selectedState: automaton.startState, selectedEdge: null, simulation: null }) },
   toggleTheme: () => set(s => ({ dark: !s.dark })),
   undo: () => { const prev = history.pop(); if (!prev) return; future.push(snap(get())); set({ ...prev, simulation: null }) },
   redo: () => { const next = future.pop(); if (!next) return; history.push(snap(get())); set({ ...next, simulation: null }) },
-}), { name: 'nfa-studio-project-v1', version: 1, partialize: state => ({ automaton: state.automaton, positions: state.positions, input: state.input, dark: state.dark }) as Store }))
+}))

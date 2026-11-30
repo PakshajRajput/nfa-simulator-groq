@@ -4,6 +4,7 @@ import { Activity, Bot, Check, ChevronDown, CircleHelp, Download, FileDown, Flas
 import { useStudio } from './store'
 import { toEngineModel, type Automaton, type Simulation } from './model'
 import { randomTestStrings } from './testStrings'
+import { ProjectRepository, type ProjectRecord, type ProjectSnapshot, type Viewport } from './projectRepository'
 
 const API = import.meta.env.VITE_API_URL || 'http://localhost:8000'
 
@@ -139,7 +140,7 @@ async function api<T>(route: string, body?: unknown): Promise<T> {
 }
 
 export default function App() {
-  const { fitView, zoomIn, zoomOut, screenToFlowPosition } = useReactFlow()
+  const { fitView, zoomIn, zoomOut, screenToFlowPosition, setViewport } = useReactFlow()
   const { automaton, positions, selectedState, selectedEdge, input, simulation, busy, notice, dark, setNotice, addState, removeState, setPosition, setStart, setAccepting, renameState, setAlphabet, beginMove, connect, updateEdge, removeEdge, setTransitionCell, setSelection, setInput, setSimulation, setBusy, load, toggleTheme, undo, redo } = useStudio()
   const [leftOpen, setLeftOpen] = useState(() => window.innerWidth >= 1120)
   const [rightOpen, setRightOpen] = useState(() => window.innerWidth >= 1120)
@@ -150,6 +151,15 @@ export default function App() {
   const [resizing, setResizing] = useState(false)
   const [validation, setValidation] = useState<{ diagnostics: Array<{ code: string; severity: string; message: string }> } | null>(null)
   const [projectName, setProjectName] = useState('Untitled NFA')
+  const [projectId, setProjectId] = useState<string | null>(null)
+  const [projectRecords, setProjectRecords] = useState<ProjectRecord[]>([])
+  const [snapshots, setSnapshots] = useState<ProjectSnapshot[]>([])
+  const [snapshotName, setSnapshotName] = useState('')
+  const [projectMenuOpen, setProjectMenuOpen] = useState(false)
+  const [storageStatus, setStorageStatus] = useState('Opening projects…')
+  const [storageReady, setStorageReady] = useState(false)
+  const [viewport, setSavedViewport] = useState<Viewport>({ x: 0, y: 0, zoom: 1 })
+  const repository = useRef<ProjectRepository | null>(null)
   const [alphabetText, setAlphabetText] = useState(automaton.alphabet.join(', '))
   const [description, setDescription] = useState('')
   const [proposal, setProposal] = useState<AiProposal | null>(null)
@@ -177,6 +187,55 @@ export default function App() {
     fitAfterLoad.current = false
     requestAnimationFrame(() => requestAnimationFrame(() => void fitView({ duration: 260, padding: 0.3, minZoom: 0.35, maxZoom: 1.05 })))
   }, [automaton, positions, fitView])
+  useEffect(() => {
+    let active = true
+    const hydrate = async () => {
+      const repo = new ProjectRepository()
+      repository.current = repo
+      let projects = await repo.list()
+      if (!projects.length) {
+        let recovered: { automaton?: Automaton; positions?: Record<string, { x: number; y: number }> } = {}
+        try {
+          const saved = localStorage.getItem('nfa-studio-project-v1')
+          if (saved) recovered = JSON.parse(saved)?.state ?? {}
+        } catch { /* An unreadable legacy project should not prevent a new project. */ }
+        const initialAutomaton = recovered.automaton ?? useStudio.getState().automaton
+        const initialPositions = recovered.positions ?? useStudio.getState().positions
+        const created = await repo.create('Untitled NFA', initialAutomaton, initialPositions, { x: 0, y: 0, zoom: 1 })
+        projects = [created]
+      }
+      if (!active) return
+      const current = projects[0]
+      useStudio.getState().resetHistory(); useStudio.getState().load(current.automaton, current.positions); useStudio.getState().resetHistory()
+      setProjectId(current.id); setProjectName(current.name); setSavedViewport(current.viewport); setSnapshots(current.snapshots ?? [])
+      setProjectRecords(projects); setStorageStatus('Saved to this browser'); setStorageReady(true)
+      requestAnimationFrame(() => void setViewport(current.viewport, { duration: 0 }))
+    }
+    hydrate().catch(error => {
+      if (!active) return
+      setStorageStatus('Browser storage unavailable'); setStorageReady(true)
+      setNotice(error instanceof Error ? error.message : 'Could not open browser project storage.')
+    })
+    return () => { active = false }
+  }, [setViewport])
+  useEffect(() => {
+    if (!storageReady || !projectId || !repository.current) return
+    setStorageStatus('Saving…')
+    const timer = window.setTimeout(async () => {
+      try {
+        const existing = await repository.current?.get(projectId)
+        if (!existing) return
+        const record: ProjectRecord = { ...existing, name: projectName.trim() || 'Untitled NFA', automaton, positions, viewport, snapshots, updatedAt: Date.now() }
+        await repository.current?.save(record)
+        setProjectRecords(all => all.map(item => item.id === projectId ? record : item).sort((a, b) => b.updatedAt - a.updatedAt))
+        setStorageStatus('Saved to this browser')
+      } catch (error) {
+        setStorageStatus('Save failed')
+        setNotice(error instanceof Error ? error.message : 'Could not save this project to browser storage.')
+      }
+    }, 350)
+    return () => window.clearTimeout(timer)
+  }, [automaton, positions, projectId, projectName, snapshots, storageReady, viewport])
   useEffect(() => {
     const media = window.matchMedia('(max-width: 1119px)')
     const collapseForTablet = (event: MediaQueryListEvent | MediaQueryList) => {
@@ -324,6 +383,62 @@ export default function App() {
     if (proposal.source === 'generated') setProjectName(description.slice(0, 32) || 'Generated NFA')
     setProposal(null); setAiExplanation(''); setNotice('Reviewed NFA proposal applied to the editor.')
   }
+  const openProjectRecord = (project: ProjectRecord) => {
+    useStudio.getState().resetHistory(); useStudio.getState().load(project.automaton, project.positions); useStudio.getState().resetHistory()
+    setProjectId(project.id); setProjectName(project.name); setSnapshots(project.snapshots ?? []); setSavedViewport(project.viewport)
+    setProjectMenuOpen(false); setStorageStatus('Saved to this browser')
+    requestAnimationFrame(() => void setViewport(project.viewport, { duration: 0 }))
+  }
+  const createProject = async () => {
+    if (!repository.current) return
+    try {
+      const blank: Automaton = { version: 1, states: [{ id: 'q0', accepting: false }], alphabet: ['0', '1'], startState: 'q0', transitions: [] }
+      const project = await repository.current.create('Untitled NFA', blank, { q0: { x: 320, y: 230 } }, { x: 0, y: 0, zoom: 1 })
+      const all = await repository.current.list(); setProjectRecords(all); openProjectRecord(project)
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Could not create a project.') }
+  }
+  const duplicateProject = async () => {
+    if (!repository.current || !projectId) return
+    try {
+      const project = await repository.current.create(`${projectName} copy`, automaton, positions, viewport)
+      project.snapshots = structuredClone(snapshots); await repository.current.save(project)
+      setProjectRecords(await repository.current.list()); openProjectRecord(project)
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Could not duplicate this project.') }
+  }
+  const deleteCurrentProject = async () => {
+    if (!repository.current || !projectId || projectRecords.length < 2) return
+    if (!window.confirm(`Delete “${projectName}” and its snapshots?`)) return
+    try {
+      await repository.current.delete(projectId)
+      const remaining = await repository.current.list(); setProjectRecords(remaining)
+      if (remaining[0]) openProjectRecord(remaining[0])
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Could not delete this project.') }
+  }
+  const createSnapshot = async () => {
+    if (!repository.current || !projectId) return
+    try {
+      const project = await repository.current.get(projectId)
+      if (!project) throw new Error('The active project could not be found.')
+      const updated = await repository.current.createSnapshot({ ...project, name: projectName, automaton, positions, viewport }, snapshotName)
+      setSnapshots(updated.snapshots); setSnapshotName(''); setProjectRecords(await repository.current.list())
+      setNotice('Named snapshot saved.')
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Could not save snapshot.') }
+  }
+  const restoreSnapshot = (snapshot: ProjectSnapshot) => {
+    useStudio.getState().load(snapshot.automaton, snapshot.positions)
+    setSavedViewport(snapshot.viewport); setProjectMenuOpen(false)
+    requestAnimationFrame(() => void setViewport(snapshot.viewport, { duration: 0 }))
+    setNotice(`Restored snapshot “${snapshot.name}”.`)
+  }
+  const removeSnapshot = async (snapshotId: string) => {
+    if (!repository.current || !projectId) return
+    try {
+      const project = await repository.current.get(projectId)
+      if (!project) return
+      const updated = await repository.current.deleteSnapshot(project, snapshotId)
+      setSnapshots(updated.snapshots); setProjectRecords(await repository.current.list())
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Could not delete snapshot.') }
+  }
   const recheckProposal = async () => {
     if (!proposal) return
     setBusy(true)
@@ -357,21 +472,38 @@ export default function App() {
     catch (error) { setNotice(error instanceof Error ? error.message : 'Could not load examples.') }
     finally { setBusy(false) }
   }
-  const chooseExample = (example: any) => {
-    focusGraph(); load(fromEngineModel(example.automaton), layoutByReachability(example.automaton)); setInput(example.accepted_examples?.[0] ?? ''); setProjectName(example.title); setExamplesOpen(false); setNotice(`Loaded ${example.title}`)
+  const chooseExample = async (example: any) => {
+    const next = fromEngineModel(example.automaton)
+    const layout = layoutByReachability(example.automaton)
+    try {
+      const project = await repository.current?.create(example.title, next, layout, { x: 0, y: 0, zoom: 1 })
+      if (project && repository.current) { setProjectRecords(await repository.current.list()); openProjectRecord(project) }
+      else { focusGraph(); load(next, layout); setProjectName(example.title) }
+      setInput(example.accepted_examples?.[0] ?? ''); setExamplesOpen(false); setNotice(`Opened ${example.title} as a new editable project.`)
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Could not open this example as a project.') }
   }
   const editCell = (event: MouseEvent<HTMLButtonElement>, source: string, symbol: string) => {
     const rect = event.currentTarget.getBoundingClientRect()
     setCellEditor({ source, symbol, left: Math.max(12, Math.min(rect.left, window.innerWidth - 236)), top: Math.max(70, Math.min(rect.bottom + 6, window.innerHeight - 280)) })
   }
   const exportJson = () => {
-    const bundle = { schema_version: 1, name: projectName, automaton: toEngineModel(automaton), editor: { transitions: automaton.transitions }, layout: positions }
+    const bundle = { schema_version: 1, name: projectName, automaton: toEngineModel(automaton), editor: { transitions: automaton.transitions }, layout: positions, viewport }
     const url = URL.createObjectURL(new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' }))
     const a = document.createElement('a'); a.href = url; a.download = `${projectName.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'nfa'}.json`; a.click(); URL.revokeObjectURL(url)
   }
   const importJson = async (file?: File) => {
     if (!file) return
-    try { const raw = JSON.parse(await file.text()); const data = raw.automaton ?? raw; const checked = await api<any>('/api/nfa/validate', { automaton: data }); focusGraph(); load(fromEngineModel(checked.automaton, raw.editor?.transitions), raw.layout ?? layoutByReachability(checked.automaton)); setProjectName(raw.name || file.name.replace(/\.json$/i, '')); setNotice('Imported and validated the NFA.') }
+    try {
+      const raw = JSON.parse(await file.text()); const data = raw.automaton ?? raw
+      const checked = await api<any>('/api/nfa/validate', { automaton: data })
+      const next = fromEngineModel(checked.automaton, raw.editor?.transitions)
+      const layout = raw.layout ?? layoutByReachability(checked.automaton)
+      const name = raw.name || file.name.replace(/\.json$/i, '')
+      const project = await repository.current?.create(name, next, layout, raw.viewport ?? { x: 0, y: 0, zoom: 1 })
+      if (project && repository.current) { setProjectRecords(await repository.current.list()); openProjectRecord(project) }
+      else { focusGraph(); load(next, layout); setProjectName(name) }
+      setNotice('Imported and validated the NFA as a new project.')
+    }
     catch (error) { setNotice(error instanceof Error ? error.message : 'That file is not a valid NFA project.') }
   }
   const selected = automaton.states.find(state => state.id === selectedState)
@@ -380,7 +512,7 @@ export default function App() {
   return <div className={`studio ${dark ? 'dark' : ''} ${fullscreen ? 'is-fullscreen' : ''} ${resizing ? 'is-resizing' : ''}`} style={{ '--dock-height': `${simulation ? simHeight : Math.min(simHeight, 88)}px` } as CSSProperties}>
     <header className="topbar">
       <div className="brand"><div className="brand-icon"><Waypoints size={19} /></div><div><strong>NFA Studio</strong><span>Automata workspace</span></div></div>
-      <div className="project-title"><span className="live-dot" /><input aria-label="Project name" value={projectName} onChange={event => setProjectName(event.target.value)} /><ChevronDown size={15} /></div>
+      <div className="project-title"><span className="live-dot" /><input aria-label="Project name" value={projectName} onChange={event => setProjectName(event.target.value)} /><button className="project-menu-toggle" aria-label="Open project manager" aria-expanded={projectMenuOpen} onClick={() => setProjectMenuOpen(open => !open)}><ChevronDown size={15} /></button></div>
       <div className="top-actions">
         <button className="icon-button" title="Undo" aria-label="Undo" onClick={undo}><Undo2 size={17} /></button><button className="icon-button" title="Redo" aria-label="Redo" onClick={redo}><Redo2 size={17} /></button><span className="toolbar-separator" />
         <button className="icon-button" title={dark ? 'Switch to light theme' : 'Switch to dark theme'} onClick={toggleTheme}>{dark ? <Sun size={17} /> : <Moon size={17} />}</button>
@@ -389,6 +521,7 @@ export default function App() {
         <label className="button button-primary upload-button"><Upload size={15} /> Import<input type="file" accept="application/json,.json" onChange={event => importJson(event.target.files?.[0])} /></label>
       </div>
     </header>
+    {projectMenuOpen && <div className="project-menu" role="dialog" aria-label="Projects and snapshots"><div className="project-menu-heading"><strong>Projects</strong><button className="button button-primary" onClick={() => void createProject()}>New project</button></div><p className="storage-note">Stored in this browser only. Clearing browser site data removes these projects.</p><div className="project-list">{projectRecords.map(project => <button key={project.id} className={`project-list-item ${project.id === projectId ? 'current' : ''}`} onClick={() => openProjectRecord(project)}><strong>{project.name}</strong><small>{project.automaton.states.length} states · Updated {new Date(project.updatedAt).toLocaleDateString()}</small></button>)}</div><div className="project-actions"><button className="button button-quiet" onClick={() => void duplicateProject()}>Duplicate current</button><button className="button button-quiet danger-quiet" onClick={() => void deleteCurrentProject()} disabled={projectRecords.length < 2}>Delete current</button></div><div className="snapshot-heading"><strong>Named snapshots</strong><span>{snapshots.length}/20</span></div><div className="snapshot-create"><input aria-label="Snapshot name" value={snapshotName} onChange={event => setSnapshotName(event.target.value)} placeholder="Checkpoint name" maxLength={80} /><button className="button button-quiet" onClick={() => void createSnapshot()} disabled={snapshots.length >= 20}>Save snapshot</button></div><div className="snapshot-list">{[...snapshots].reverse().map(snapshot => <div className="snapshot-item" key={snapshot.id}><button onClick={() => restoreSnapshot(snapshot)}>{snapshot.name}</button><button aria-label={`Delete snapshot ${snapshot.name}`} onClick={() => void removeSnapshot(snapshot.id)}>×</button></div>)}</div></div>}
     <div className="workspace">
       {leftOpen && <aside className="left-rail">
         <div className="rail-heading"><div><span className="eyebrow">STUDIO</span><h2>Workspace</h2></div><button className="icon-button" onClick={() => setLeftOpen(false)} title="Collapse sidebar"><PanelLeftClose size={17} /></button></div>
@@ -407,11 +540,11 @@ export default function App() {
       <main className="main-area">
         <div className="canvas-toolbar">
           {!leftOpen && <button className="icon-button" onClick={() => setLeftOpen(true)} title="Open sidebar" aria-label="Open sidebar"><PanelLeftOpen size={17} /></button>}
-          <div className="canvas-title"><h1>Graph editor</h1><span className="status-pill"><span className="live-dot local" />Saved locally</span></div>
+          <div className="canvas-title"><h1>Graph editor</h1><span className={`status-pill ${storageStatus.includes('unavailable') || storageStatus.includes('failed') ? 'storage-error' : ''}`}><span className={`live-dot ${storageStatus.includes('unavailable') || storageStatus.includes('failed') ? 'offline' : 'local'}`} />{storageStatus}</span></div>
           <div className="canvas-tools"><button className="icon-button" title="Zoom out" aria-label="Zoom out" onClick={() => zoomOut({ duration: 120 })}><ZoomOut size={16} /></button><button className="icon-button" title="Zoom in" aria-label="Zoom in" onClick={() => zoomIn({ duration: 120 })}><ZoomIn size={16} /></button><button className="icon-button" title="Fit graph" aria-label="Fit graph" onClick={() => void fitView({ duration: 250, padding: 0.3, minZoom: 0.35, maxZoom: 1.05 })}><Gauge size={17} /></button><button className="icon-button" title={fullscreen ? 'Exit full screen' : 'Full screen'} aria-label="Toggle full screen" onClick={() => setFullscreen(!fullscreen)}><Maximize2 size={16} /></button><button className="icon-button" title="Simulation settings" onClick={() => { setSimulation(null); setPlaying(false); setPlaybackStep(0) }}><RotateCcw size={16} /></button>{!rightOpen && <button className="icon-button" title="Open inspector" aria-label="Open inspector" onClick={() => setRightOpen(true)}><PanelRightOpen size={17} /></button>}</div>
         </div>
         <div ref={canvasRef} className="canvas-wrap" onKeyDown={event => { if (event.key.toLowerCase() === 'n' && !(event.target instanceof HTMLInputElement)) addState({ x: 430, y: 240 }); if ((event.key === 'Delete' || event.key === 'Backspace') && selectedState) removeState(selectedState); if ((event.key === 'Delete' || event.key === 'Backspace') && selectedEdge) removeEdge(selectedEdge) }} tabIndex={0}>
-          <ReactFlow nodes={states} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} onNodesChange={nodeChanges} onNodeDragStart={beginMove} onConnect={onConnect} onNodeClick={onNodeClick} onEdgeClick={onEdgeClick} onPaneClick={event => { const now = Date.now(); if (now - lastPaneClick.current < 320) { addState(screenToFlowPosition({ x: event.clientX, y: event.clientY })); lastPaneClick.current = 0 } else lastPaneClick.current = now; setSelection(null, null) }} fitView fitViewOptions={{ padding: 0.3, minZoom: 0.35, maxZoom: 1.05 }} minZoom={0.2} maxZoom={2} defaultEdgeOptions={{ type: 'labeled' }} deleteKeyCode={['Backspace', 'Delete']}>
+          <ReactFlow nodes={states} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} onNodesChange={nodeChanges} onNodeDragStart={beginMove} onMoveEnd={(_event, nextViewport) => setSavedViewport(nextViewport)} onConnect={onConnect} onNodeClick={onNodeClick} onEdgeClick={onEdgeClick} onPaneClick={event => { const now = Date.now(); if (now - lastPaneClick.current < 320) { addState(screenToFlowPosition({ x: event.clientX, y: event.clientY })); lastPaneClick.current = 0 } else lastPaneClick.current = now; setSelection(null, null) }} fitView fitViewOptions={{ padding: 0.3, minZoom: 0.35, maxZoom: 1.05 }} minZoom={0.2} maxZoom={2} defaultEdgeOptions={{ type: 'labeled' }} deleteKeyCode={['Backspace', 'Delete']}>
             <Background color={dark ? '#303247' : '#e7e8f1'} gap={22} size={1} />
           </ReactFlow>
           <div className="canvas-hint"><span className="hint-dot" />Double click to add a state <span>·</span> Drag between handles to connect</div>

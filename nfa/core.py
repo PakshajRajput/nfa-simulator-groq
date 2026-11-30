@@ -4,6 +4,18 @@ from dataclasses import dataclass
 from typing import Any
 
 EPSILON = "ε"
+# Spellings accepted for epsilon in JSON, because ε is not on most keyboards. "e" is deliberately NOT
+# an alias: it can be a real alphabet symbol.
+EPSILON_ALIASES = {"ε", "ϵ", "eps", "epsilon", "lambda", "λ"}
+
+
+def _normalize_row(row: dict[str, Any]) -> dict[str, set[str]]:
+    """Map epsilon aliases to ε and merge destinations that collapse onto the same key."""
+    normalized: dict[str, set[str]] = {}
+    for symbol, destinations in row.items():
+        key = EPSILON if isinstance(symbol, str) and symbol.strip().lower() in EPSILON_ALIASES else symbol
+        normalized.setdefault(key, set()).update(destinations)
+    return normalized
 
 
 class AutomatonError(ValueError):
@@ -87,9 +99,22 @@ class NFA:
         if invalid:
             raise AutomatonError(f"Input contains symbol(s) outside the alphabet: {invalid}.")
         current = self.epsilon_closure({self.start_state})
+        def epsilon_edges(seed: set[str]) -> list[dict[str, str]]:
+            closure = self.epsilon_closure(seed)
+            return [
+                {"from": source, "symbol": EPSILON, "to": destination}
+                for source in sorted(closure)
+                for destination in sorted(self.transitions.get(source, {}).get(EPSILON, set()))
+            ]
+
         trace: list[dict[str, Any]] = [{
             "step": 0, "symbol": "START", "before_epsilon_closure": [],
             "after_consuming": [self.start_state], "after_epsilon_closure": sorted(current),
+            "input_position": 0, "consumed_symbol": None,
+            "active_states_before_consumption": [], "transitions_taken": [],
+            "states_reached_after_consumption": [self.start_state],
+            "epsilon_transitions": epsilon_edges({self.start_state}),
+            "active_states_after_epsilon_closure": sorted(current),
         }]
         # Keep a predecessor graph for one accepting path, including epsilon moves.
         predecessors: dict[tuple[int, str], tuple[int, str, str] | None] = {}
@@ -99,6 +124,11 @@ class NFA:
         for index, symbol in enumerate(input_string, start=1):
             before = set(current)
             consumed: set[str] = set()
+            taken = [
+                {"from": state, "symbol": symbol, "to": destination}
+                for state in sorted(before)
+                for destination in sorted(self.transitions.get(state, {}).get(symbol, set()))
+            ]
             for state in before:
                 consumed.update(self.transitions.get(state, {}).get(symbol, set()))
             after = self.epsilon_closure(consumed)
@@ -107,6 +137,12 @@ class NFA:
                 "before_epsilon_closure": sorted(before),
                 "after_consuming": sorted(consumed),
                 "after_epsilon_closure": sorted(after),
+                "input_position": index - 1, "consumed_symbol": symbol,
+                "active_states_before_consumption": sorted(before),
+                "transitions_taken": taken,
+                "states_reached_after_consumption": sorted(consumed),
+                "epsilon_transitions": epsilon_edges(consumed),
+                "active_states_after_epsilon_closure": sorted(after),
             })
             current = after
         accepted = bool(current & self.accept_states)
@@ -168,7 +204,7 @@ class NFA:
             states = set(data["states"])
             alphabet = set(data["alphabet"])
             transitions = {
-                state: {symbol: set(destinations) for symbol, destinations in row.items()}
+                state: _normalize_row(row)
                 for state, row in data["transitions"].items()
             }
             return cls(states, alphabet, transitions, data["start_state"], set(data["accept_states"]))

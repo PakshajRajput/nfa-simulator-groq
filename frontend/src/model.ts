@@ -2,8 +2,13 @@ export type State = { id: string; accepting: boolean }
 export type Transition = { id: string; source: string; target: string; symbol: string }
 export type Point = { x: number; y: number }
 export type Automaton = { version: 1; states: State[]; alphabet: string[]; startState: string; transitions: Transition[] }
-export type TraceRow = { step: number; symbol: string; before_epsilon_closure: string[]; after_consuming: string[]; after_epsilon_closure: string[] }
-export type Simulation = { accepted: boolean; final_states: string[]; trace: TraceRow[]; accepting_path: { from: string; to: string; symbol: string }[] | null; frames: { step: number; message: string; active_states: string[]; final: boolean; outcome: string | null }[] }
+export type TraceRow = {
+  step: number; symbol: string; before_epsilon_closure: string[]; after_consuming: string[]; after_epsilon_closure: string[]
+  input_position?: number; consumed_symbol?: string | null; active_states_before_consumption?: string[]
+  transitions_taken?: { from: string; symbol: string; to: string }[]; states_reached_after_consumption?: string[]
+  epsilon_transitions?: { from: string; symbol: string; to: string }[]; active_states_after_epsilon_closure?: string[]
+}
+export type Simulation = { accepted: boolean; final_states: string[]; trace: TraceRow[]; accepting_path: { from: string; to: string; symbol: string; input_position?: string }[] | null; frames: { step: number; message: string; active_states: string[]; final: boolean; outcome: string | null }[] }
 
 export function toEngineModel(model: Automaton) {
   const transitions: Record<string, Record<string, Set<string>>> = {}

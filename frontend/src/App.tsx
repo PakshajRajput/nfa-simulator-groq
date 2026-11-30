@@ -15,7 +15,7 @@ function StateNode({ data, selected }: NodeProps<Node<{ label: string; start: bo
   </div>
 }
 
-function LabeledEdge(props: EdgeProps<Edge<{ label: string; offset: number; active?: boolean }>>) {
+function LabeledEdge(props: EdgeProps<Edge<{ label: string; offset: number; active?: boolean; successful?: boolean }>>) {
   const { sourceX, sourceY, targetX, targetY, data } = props
   let path: string, x: number, y: number
   if (props.source === props.target) {
@@ -31,8 +31,8 @@ function LabeledEdge(props: EdgeProps<Edge<{ label: string; offset: number; acti
     x = (sourceX + 2 * cx + targetX) / 4; y = (sourceY + 2 * cy + targetY) / 4
   }
   return <>
-    <BaseEdge id={props.id} path={path} markerEnd={props.markerEnd} style={{ stroke: props.selected ? '#6558c8' : props.data?.active ? '#3b9a83' : '#8993a6', strokeWidth: props.selected || props.data?.active ? 2.7 : 1.9, strokeLinecap: 'round' }} />
-    <EdgeLabelRenderer><div className={`edge-label nodrag nopan ${props.selected ? 'edge-label-selected' : ''} ${props.data?.active ? 'edge-label-active' : ''}`} style={{ transform: `translate(-50%, -50%) translate(${x}px,${y}px)` }}>{props.data?.label}</div></EdgeLabelRenderer>
+    <BaseEdge id={props.id} path={path} markerEnd={props.markerEnd} style={{ stroke: props.selected ? '#6558c8' : props.data?.active ? '#3b9a83' : props.data?.successful ? '#269978' : '#8993a6', strokeWidth: props.selected || props.data?.active || props.data?.successful ? 2.7 : 1.9, strokeLinecap: 'round' }} />
+    <EdgeLabelRenderer><div className={`edge-label nodrag nopan ${props.selected ? 'edge-label-selected' : ''} ${props.data?.active ? 'edge-label-active' : ''} ${props.data?.successful ? 'edge-label-success' : ''}`} style={{ transform: `translate(-50%, -50%) translate(${x}px,${y}px)` }}>{props.data?.label}</div></EdgeLabelRenderer>
   </>
 }
 const nodeTypes = { nfaState: StateNode }
@@ -85,23 +85,23 @@ function layoutByReachability(data: any): Record<string, { x: number; y: number 
   return points
 }
 
-type ComputationNode = { id: string; state: string; inputIndex: number; symbol: string; accepted: boolean; dead: boolean; cycle: boolean; children: ComputationNode[] }
+type ComputationNode = { id: string; state: string; inputIndex: number; symbol: string; accepted: boolean; dead: boolean; cycle: boolean; reason: string | null; children: ComputationNode[] }
 function buildComputationTree(automaton: Automaton, word: string, maxNodes = 180) {
   const accepting = new Set(automaton.states.filter(state => state.accepting).map(state => state.id))
   let created = 0
   let truncated = false
   const expand = (state: string, inputIndex: number, symbol: string, seen: Set<string>): ComputationNode => {
     const key = `${inputIndex}:${state}`
-    const node: ComputationNode = { id: `${key}:${created++}`, state, inputIndex, symbol, accepted: inputIndex === word.length && accepting.has(state), dead: false, cycle: false, children: [] }
+    const node: ComputationNode = { id: `${key}:${created++}`, state, inputIndex, symbol, accepted: inputIndex === word.length && accepting.has(state), dead: false, cycle: false, reason: null, children: [] }
     if (node.accepted) return node
     const options = automaton.transitions.filter(edge => edge.source === state && (edge.symbol === 'ε' || (inputIndex < word.length && edge.symbol === word[inputIndex])))
-    if (!options.length) { node.dead = true; return node }
+    if (!options.length) { node.dead = true; node.reason = inputIndex < word.length ? `no transition on ${word[inputIndex]}` : 'input ended before acceptance'; return node }
     for (const edge of options) {
       if (created >= maxNodes) { truncated = true; break }
       const nextIndex = edge.symbol === 'ε' ? inputIndex : inputIndex + 1
       const nextKey = `${nextIndex}:${edge.target}`
       if (seen.has(nextKey)) {
-        node.children.push({ id: `${nextKey}:cycle:${created++}`, state: edge.target, inputIndex: nextIndex, symbol: edge.symbol, accepted: false, dead: false, cycle: true, children: [] })
+        node.children.push({ id: `${nextKey}:cycle:${created++}`, state: edge.target, inputIndex: nextIndex, symbol: edge.symbol, accepted: false, dead: false, cycle: true, reason: 'configuration repeats at this input position', children: [] })
         continue
       }
       const branch = new Set(seen); branch.add(nextKey)
@@ -117,7 +117,7 @@ function buildComputationTree(automaton: Automaton, word: string, maxNodes = 180
 function TreeBranch({ node, depth = 0 }: { node: ComputationNode; depth?: number }) {
   const stateClass = node.accepted ? 'tree-accepted' : node.dead || node.cycle ? 'tree-dead' : ''
   const symbolText = node.symbol === 'START' ? 'Start' : node.symbol === 'ε' ? 'epsilon' : `read ${node.symbol}`
-  const label = node.cycle ? 'cycle stopped' : node.accepted ? 'accepting leaf' : node.dead ? 'dead branch' : `input ${node.inputIndex}`
+  const label = node.cycle ? node.reason : node.accepted ? 'accepting leaf' : node.dead ? node.reason : `input ${node.inputIndex}`
   return <div className="tree-branch">
     {node.children.length ? <details className="tree-node">
       <summary className={stateClass}><span className="tree-step">{symbolText}</span><strong>{node.state}</strong><span className="tree-position">{label}</span></summary>
@@ -219,8 +219,9 @@ export default function App() {
     for (const group of groups.values()) group.forEach((item, index) => offsets.set(item.id, (index - (group.length - 1) / 2) * 34))
     return automaton.transitions.map(edge => {
     const row = simulation?.trace[playbackStep]
-    const moving = Boolean(row && row.symbol === edge.symbol && row.before_epsilon_closure.includes(edge.source) && row.after_consuming.includes(edge.target))
-    return { id: edge.id, source: edge.source, target: edge.target, type: 'labeled', label: edge.symbol, data: { label: edge.symbol, offset: offsets.get(edge.id) ?? 0, active: moving }, animated: moving }
+    const moving = Boolean(row && ([...(row.transitions_taken ?? []), ...(row.epsilon_transitions ?? [])].some(move => move.from === edge.source && move.to === edge.target && move.symbol === edge.symbol)))
+    const successful = Boolean(simulation?.accepted && simulation.accepting_path?.some(move => move.from === edge.source && move.to === edge.target && move.symbol === edge.symbol))
+    return { id: edge.id, source: edge.source, target: edge.target, type: 'labeled', label: edge.symbol, data: { label: edge.symbol, offset: offsets.get(edge.id) ?? 0, active: moving, successful }, animated: moving }
   })}, [automaton.transitions, simulation, playbackStep])
   const nodeChanges: OnNodesChange = changes => { for (const change of changes) if (change.type === 'position' && change.position) setPosition(change.id, change.position) }
   const onConnect = (connection: Connection) => { if (connection.source && connection.target) connect(connection.source, connection.target) }
@@ -353,7 +354,7 @@ export default function App() {
             <div className="sim-controls"><span className="input-prefix">INPUT</span><input value={input} onChange={event => setInput(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') run() }} placeholder="Enter a string…" aria-label="Simulation input" /><button className="button button-primary run-button" disabled={busy} onClick={run}><Play size={14} fill="currentColor" />{busy ? 'Running…' : 'Run'}</button></div>
             <button className="text-button" onClick={() => setSimulation(null)}>Clear</button>
           </div>
-          {simulation && <><div className="playback-row"><div className="playback-controls"><button className="icon-button" onClick={restart} title="Restart" aria-label="Restart"><RotateCcw size={15} /></button><button className="icon-button" onClick={stepBackward} title="Previous step" aria-label="Previous step"><StepBack size={15} /></button><button className="icon-button playback-primary" onClick={() => setPlaying(!playing)} title={playing ? 'Pause' : 'Play'} aria-label={playing ? 'Pause' : 'Play'}>{playing ? <Pause size={15} /> : <Play size={14} fill="currentColor" />}</button><button className="icon-button" onClick={stepForward} title="Next step" aria-label="Next step"><StepForward size={15} /></button><label className="speed-control">Speed <input type="range" min="180" max="1200" step="60" value={1380 - playbackSpeed} onChange={event => setPlaybackSpeed(1380 - Number(event.target.value))} /></label><span className={`verdict ${simulation.accepted ? 'accepted' : 'rejected'}`}>{simulation.accepted ? <Check size={14} /> : <X size={14} />}{simulation.accepted ? 'Accepted' : 'Rejected'}</span><span className="step-counter">Step {playbackStep}/{Math.max(0, simulation.trace.length - 1)}</span></div></div><div className="sim-tabs"><button className={simTab === 'trace' ? 'selected' : ''} onClick={() => setSimTab('trace')}>Execution trace</button><button className={simTab === 'tree' ? 'selected' : ''} onClick={() => setSimTab('tree')}>Computation tree</button></div><div className="sim-detail-scroll">{simTab === 'trace' ? <><div className="trace-steps"><div className="trace-start">{automaton.startState}</div>{simulation.trace.slice(1).map(step => <button className={`trace-step ${playbackStep === step.step ? 'trace-current' : ''}`} key={step.step} onClick={() => { setPlaying(false); setPlaybackStep(step.step) }}><span className="trace-symbol">{step.symbol}</span><span className="trace-state">{`{${step.after_epsilon_closure.join(', ') || '∅'}}`}</span></button>)}</div><table className="trace-table"><thead><tr><th>Step</th><th>Read</th><th>States before</th><th>After symbol</th><th>After ε closure</th></tr></thead><tbody>{simulation.trace.map(step => <tr key={step.step} className={playbackStep === step.step ? 'current' : ''} onClick={() => { setPlaying(false); setPlaybackStep(step.step) }}><td>{step.step}</td><td>{step.symbol || '—'}</td><td>{`{${step.before_epsilon_closure.join(', ') || '∅'}}`}</td><td>{`{${step.after_consuming.join(', ') || '∅'}}`}</td><td>{`{${step.after_epsilon_closure.join(', ') || '∅'}}`}</td></tr>)}</tbody></table></> : computation && <div className="computation-tree"><TreeBranch node={computation.root} />{computation.truncated && <p className="tree-truncated">Tree shortened after 180 configurations.</p>}</div>}</div></>}
+          {simulation && <><div className="playback-row"><div className="playback-controls"><button className="icon-button" onClick={restart} title="Restart" aria-label="Restart"><RotateCcw size={15} /></button><button className="icon-button" onClick={stepBackward} title="Previous step" aria-label="Previous step"><StepBack size={15} /></button><button className="icon-button playback-primary" onClick={() => setPlaying(!playing)} title={playing ? 'Pause' : 'Play'} aria-label={playing ? 'Pause' : 'Play'}>{playing ? <Pause size={15} /> : <Play size={14} fill="currentColor" />}</button><button className="icon-button" onClick={stepForward} title="Next step" aria-label="Next step"><StepForward size={15} /></button><label className="speed-control">Speed <input type="range" min="180" max="1200" step="60" value={1380 - playbackSpeed} onChange={event => setPlaybackSpeed(1380 - Number(event.target.value))} /></label><span className={`verdict ${simulation.accepted ? 'accepted' : 'rejected'}`}>{simulation.accepted ? <Check size={14} /> : <X size={14} />}{simulation.accepted ? 'Accepted' : 'Rejected'}</span><span className="step-counter">Step {playbackStep}/{Math.max(0, simulation.trace.length - 1)}</span></div></div><div className="sim-tabs"><button className={simTab === 'trace' ? 'selected' : ''} onClick={() => setSimTab('trace')}>Execution trace</button><button className={simTab === 'tree' ? 'selected' : ''} onClick={() => setSimTab('tree')}>Computation tree</button></div><div className="sim-detail-scroll">{simTab === 'trace' ? <><div className="trace-steps"><div className="trace-start">{automaton.startState}</div>{simulation.trace.slice(1).map(step => <button className={`trace-step ${playbackStep === step.step ? 'trace-current' : ''}`} key={step.step} onClick={() => { setPlaying(false); setPlaybackStep(step.step) }}><span className="trace-symbol">{step.symbol}</span><span className="trace-state">{`{${step.after_epsilon_closure.join(', ') || '∅'}}`}</span></button>)}</div><table className="trace-table"><thead><tr><th>Step</th><th>Read</th><th>States before</th><th>After symbol</th><th>After ε closure</th></tr></thead><tbody>{simulation.trace.map(step => <tr key={step.step} className={playbackStep === step.step ? 'current' : ''} onClick={() => { setPlaying(false); setPlaybackStep(step.step) }}><td>{step.step}</td><td>{step.symbol || '—'}</td><td>{`{${step.before_epsilon_closure.join(', ') || '∅'}}`}</td><td>{`{${step.after_consuming.join(', ') || '∅'}}`}</td><td>{`{${step.after_epsilon_closure.join(', ') || '∅'}}`}</td></tr>)}</tbody></table><div className="trace-move-details">{simulation.trace.map(step => <details key={`moves-${step.step}`}><summary>Step {step.step} transition details</summary><p>Transitions taken: {(step.transitions_taken ?? []).map(move => `${move.from} —${move.symbol}→ ${move.to}`).join(", ") || "none"}</p><p>Epsilon moves: {(step.epsilon_transitions ?? []).map(move => `${move.from} —ε→ ${move.to}`).join(", ") || "none"}</p></details>)}</div></> : computation && <div className="computation-tree"><TreeBranch node={computation.root} />{computation.truncated && <p className="tree-truncated">Tree shortened after 180 configurations.</p>}</div>}</div></>}
         </section>
       </main>
       {rightOpen && <aside className="right-rail">

@@ -86,6 +86,7 @@ function layoutByReachability(data: any): Record<string, { x: number; y: number 
 }
 
 type ComputationNode = { id: string; state: string; inputIndex: number; symbol: string; accepted: boolean; dead: boolean; cycle: boolean; reason: string | null; children: ComputationNode[] }
+type AiProposal = { automaton: any; explanation: string; source: 'generated' | 'improvement'; verification_passed?: boolean; baseFingerprint: string; stale: boolean; sample_verification?: { tested: number; passed: boolean; mismatch_count: number; mismatches: { input: string; current_accepts: boolean; proposal_accepts: boolean }[]; formal_equivalence_proven: false } }
 function buildComputationTree(automaton: Automaton, word: string, maxNodes = 180) {
   const accepting = new Set(automaton.states.filter(state => state.accepting).map(state => state.id))
   let created = 0
@@ -150,6 +151,8 @@ export default function App() {
   const [projectName, setProjectName] = useState('Untitled NFA')
   const [alphabetText, setAlphabetText] = useState(automaton.alphabet.join(', '))
   const [description, setDescription] = useState('')
+  const [proposal, setProposal] = useState<AiProposal | null>(null)
+  const [aiExplanation, setAiExplanation] = useState('')
   const [examples, setExamples] = useState<any[]>([])
   const [examplesOpen, setExamplesOpen] = useState(false)
   const [edgeSymbol, setEdgeSymbol] = useState('')
@@ -189,6 +192,10 @@ export default function App() {
     return () => { observer.disconnect(); cancelAnimationFrame(frame) }
   }, [fitView])
   useEffect(() => { setValidation(null) }, [automaton])
+  useEffect(() => {
+    const current = JSON.stringify(toEngineModel(automaton))
+    setProposal(value => value ? { ...value, stale: value.baseFingerprint !== current } : value)
+  }, [automaton])
   useEffect(() => { setAlphabetText(automaton.alphabet.join(', ')) }, [automaton.alphabet])
   useEffect(() => {
     if (!fullscreen) return
@@ -261,8 +268,43 @@ export default function App() {
   const generate = async () => {
     if (description.trim().length < 3) { setNotice('Describe the language you want this NFA to recognize.'); return }
     setBusy(true); setNotice(null)
-    try { const result = await api<any>('/api/nfa/generate', { description }); focusGraph(); load(fromEngineModel(result.automaton), layoutByReachability(result.automaton)); setProjectName(description.slice(0, 32)); setNotice(result.verification_passed ? 'Generated NFA passed the Python verifier.' : 'Generated NFA needs review.') }
+    try { const result = await api<any>('/api/nfa/generate', { description }); setProposal({ automaton: result.automaton, explanation: result.explanation, verification_passed: result.verification_passed, source: 'generated', baseFingerprint: JSON.stringify(toEngineModel(automaton)), stale: false }); setNotice('Generated NFA is ready for review. Your current project was left untouched.') }
     catch (error) { setNotice(error instanceof Error ? error.message : 'NFA generation failed.') }
+    finally { setBusy(false) }
+  }
+  const explainCurrent = async () => {
+    setBusy(true); setAiExplanation('')
+    try { const result = await api<{ explanation: string }>('/api/nfa/explain', { automaton: toEngineModel(automaton) }); setAiExplanation(result.explanation) }
+    catch (error) { setNotice(error instanceof Error ? error.message : 'NFA explanation failed.') }
+    finally { setBusy(false) }
+  }
+  const explainCurrentTrace = async () => {
+    setBusy(true); setAiExplanation('')
+    try { const result = await api<{ explanation: string }>('/api/nfa/explain-trace', { automaton: toEngineModel(automaton), input }); setAiExplanation(result.explanation) }
+    catch (error) { setNotice(error instanceof Error ? error.message : 'Trace explanation failed.') }
+    finally { setBusy(false) }
+  }
+  const suggestImprovements = async () => {
+    setBusy(true); setProposal(null)
+    try { const result = await api<any>('/api/nfa/suggest-improvements', { automaton: toEngineModel(automaton) }); setProposal({ ...result, source: 'improvement', baseFingerprint: JSON.stringify(toEngineModel(automaton)), stale: false }); setNotice('Improvement proposal is ready. Review its bounded sample check before applying.') }
+    catch (error) { setNotice(error instanceof Error ? error.message : 'Could not suggest improvements.') }
+    finally { setBusy(false) }
+  }
+  const applyProposal = () => {
+    if (!proposal) return
+    if (proposal.stale) { setNotice('This proposal was checked against an earlier NFA. Recheck it before applying.'); return }
+    focusGraph(); load(fromEngineModel(proposal.automaton), layoutByReachability(proposal.automaton))
+    if (proposal.source === 'generated') setProjectName(description.slice(0, 32) || 'Generated NFA')
+    setProposal(null); setAiExplanation(''); setNotice('Reviewed NFA proposal applied to the editor.')
+  }
+  const recheckProposal = async () => {
+    if (!proposal) return
+    setBusy(true)
+    try {
+      const sample_verification = await api<NonNullable<AiProposal['sample_verification']>>('/api/nfa/verify-suggestion', { automaton: toEngineModel(automaton), candidate: proposal.automaton })
+      setProposal({ ...proposal, sample_verification, baseFingerprint: JSON.stringify(toEngineModel(automaton)), stale: false })
+      setNotice('Proposal was rechecked against the current NFA on bounded samples. This is not a proof of equivalence.')
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Proposal verification failed.') }
     finally { setBusy(false) }
   }
   const exportPdf = async () => {
@@ -328,7 +370,7 @@ export default function App() {
         {examplesOpen && <div className="example-library">{examples.map(example => <button className="example-card" key={example.id} onClick={() => chooseExample(example)}><span className="example-code">{example.id}</span><span className="example-copy"><strong>{example.title}</strong><small>{example.description}</small></span></button>)}</div>}
         <div className="section-divider" />
         <div className="rail-section-title"><span className="eyebrow">AI ASSISTANT</span><Sparkles size={15} /></div>
-        <div className="assistant-card"><div className="assistant-icon"><Bot size={17} /></div><strong>Describe a language</strong><p>Generate a verified NFA with the Python engine.</p><textarea value={description} onChange={event => setDescription(event.target.value)} placeholder="Strings over {0,1} ending in 01…" rows={3} /><button className="button button-primary full" onClick={generate} disabled={busy}><Sparkles size={15} />{busy ? 'Working…' : 'Generate NFA'}</button><span className="privacy-note"><span className="live-dot" /> API key stays on the backend</span></div>
+        <div className="assistant-card"><div className="assistant-icon"><Bot size={17} /></div><strong>AI assistant</strong><p>Generate, explain, or review this NFA. Generated changes stay staged until you apply them.</p><textarea value={description} onChange={event => setDescription(event.target.value)} placeholder="Strings over {0,1} ending in 01…" rows={3} /><button className="button button-primary full" onClick={generate} disabled={busy}><Sparkles size={15} />{busy ? 'Working…' : 'Generate NFA'}</button><div className="ai-actions"><button className="button button-quiet full" onClick={explainCurrent} disabled={busy}>Explain NFA</button><button className="button button-quiet full" onClick={explainCurrentTrace} disabled={busy}>Explain Trace</button><button className="button button-quiet full" onClick={suggestImprovements} disabled={busy}>Suggest Improvements</button></div>{aiExplanation && <div className="ai-explanation"><strong>Explanation</strong><p>{aiExplanation}</p></div>}{proposal && <div className="ai-proposal"><strong>{proposal.source === 'generated' ? 'Generated NFA proposal' : 'Improvement proposal'}</strong><p>{proposal.explanation}</p>{proposal.source === 'generated' ? <p>{proposal.verification_passed ? 'Python structural and sample verification passed.' : 'Generator verification needs review.'} Sample checks are not a proof of language equivalence.</p> : <p>{proposal.sample_verification?.passed ? `Matched the current NFA on ${proposal.sample_verification.tested} bounded sample strings.` : `Found ${proposal.sample_verification?.mismatch_count ?? 0} sample mismatches.`} Formal equivalence has not been proven.</p>}{proposal.stale && <p className="stale-warning">The active NFA changed after this proposal was checked. Recheck before applying.</p>}{proposal.stale && <button className="button button-quiet full" onClick={recheckProposal} disabled={busy}>Recheck against current NFA</button>}<details className="proposal-inspector"><summary>Inspect proposed automaton</summary><pre>{JSON.stringify(proposal.automaton, null, 2)}</pre>{proposal.sample_verification?.mismatches.map(item => <p key={item.input}>Sample difference on <code>{item.input || "ε"}</code>: current {item.current_accepts ? "accepts" : "rejects"}, proposal {item.proposal_accepts ? "accepts" : "rejects"}.</p>)}</details><button className="button button-primary full" onClick={applyProposal} disabled={proposal.stale || busy}>Review and apply proposal</button><button className="button button-quiet full" onClick={() => setProposal(null)}>Dismiss proposal</button></div>}<span className="privacy-note"><span className="live-dot" /> API key stays on the backend</span></div>
         <div className="section-divider" />
         <div className="rail-section-title"><span className="eyebrow">CANVAS TOOLS</span></div>
         <button className="nav-item" onClick={() => addState({ x: 400 + Math.random() * 150, y: 190 + Math.random() * 130 })}><Plus size={17} /><span>Add state</span><kbd>N</kbd></button>

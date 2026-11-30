@@ -45,6 +45,20 @@ class ExplainTraceRequest(BaseModel):
     input: str = Field(max_length=10000)
 
 
+class SuggestRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    automaton: AutomatonPayload
+    goal: str = Field(default="Improve clarity and reduce unnecessary states", min_length=3, max_length=1000)
+
+
+class VerifySuggestionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    automaton: AutomatonPayload
+    candidate: AutomatonPayload
+
+
 class PdfReportRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

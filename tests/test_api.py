@@ -1,13 +1,13 @@
 """API endpoint contract checks around the Python NFA engine."""
 from fastapi import HTTPException
-from fastapi import HTTPException
 from pydantic import ValidationError
+from types import SimpleNamespace
 import pytest
 
-from backend.routes import examples, health, pdf_report, router, simulate_nfa, validate_nfa
-from backend.ai_service import explain_automaton, generate_verified
+from backend.routes import examples, health, pdf_report, router, simulate_nfa, validate_nfa, verify_suggestion
+from backend.ai_service import explain_automaton, generate_verified, suggest_improvements
 from backend.nfa_service import to_nfa
-from backend.schemas import AutomatonPayload, PdfReportRequest, SimulateRequest, ValidateRequest
+from backend.schemas import AutomatonPayload, PdfReportRequest, SimulateRequest, ValidateRequest, VerifySuggestionRequest
 
 
 def payload(transitions=None):
@@ -36,6 +36,31 @@ def test_ai_requires_backend_environment_key(monkeypatch):
     assert error.value.status_code == 503
 
 
+def test_improvement_returns_non_destructive_sample_checked_proposal(monkeypatch):
+    import backend.ai_service as ai_service
+
+    current = to_nfa(AutomatonPayload(**payload()))
+    candidate = current
+    monkeypatch.setenv("GROQ_API_KEY", "test-only")
+    monkeypatch.setattr(ai_service, "generate_nfa", lambda _description: SimpleNamespace(
+        nfa=candidate, explanation="Keep the current compact construction.", verification_passed=True,
+    ))
+    proposal = suggest_improvements(current, "Use fewer states")
+    assert proposal["approval_required"] is True
+    assert proposal["sample_verification"]["passed"] is True
+    assert proposal["sample_verification"]["formal_equivalence_proven"] is False
+    assert proposal["automaton"] == current.to_dict()
+
+
+def test_candidate_recheck_compares_current_and_proposed_nfas_on_bounded_samples():
+    request = VerifySuggestionRequest(
+        automaton=AutomatonPayload(**payload()),
+        candidate=AutomatonPayload(states=["q"], alphabet=["a"], start_state="q", accept_states=[], transitions={}),
+    )
+    result = verify_suggestion(request)
+    assert result["tested"] == 5
+    assert result["passed"] is False and result["mismatch_count"] > 0
+    assert result["formal_equivalence_proven"] is False
 def test_example_library_only_exposes_nfa_construction_cases():
     items = examples()
     assert [item["id"] for item in items] == ["Q1", "Q2", "Q3", "Q4", "Q5", "Q6"]

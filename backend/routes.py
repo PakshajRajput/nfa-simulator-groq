@@ -7,10 +7,10 @@ from nfa.anim import build_frames
 from nfa.benchmarks import BENCHMARKS
 from nfa.core import AutomatonError
 
-from .ai_service import explain_automaton, explain_run, generate_verified
+from .ai_service import compare_sample_languages, explain_automaton, explain_run, generate_verified, suggest_improvements
 from .nfa_service import diagnose, to_nfa
 from .report_service import create_pdf_report
-from .schemas import ExplainRequest, ExplainTraceRequest, GenerateRequest, PdfReportRequest, SimulateRequest, ValidateRequest
+from .schemas import ExplainRequest, ExplainTraceRequest, GenerateRequest, PdfReportRequest, SimulateRequest, SuggestRequest, ValidateRequest, VerifySuggestionRequest
 
 router = APIRouter(prefix="/api")
 
@@ -58,6 +58,16 @@ def explain(request: ExplainRequest) -> dict[str, str]:
 @router.post("/nfa/explain-trace")
 def explain_simulation(request: ExplainTraceRequest) -> dict[str, str]:
     return explain_run(to_nfa(request.automaton), request.input)
+
+
+@router.post("/nfa/suggest-improvements")
+def suggest(request: SuggestRequest) -> dict[str, Any]:
+    return suggest_improvements(to_nfa(request.automaton), request.goal)
+
+
+@router.post("/nfa/verify-suggestion")
+def verify_suggestion(request: VerifySuggestionRequest) -> dict[str, Any]:
+    return compare_sample_languages(to_nfa(request.automaton), to_nfa(request.candidate))
 
 
 @router.get("/nfa/examples")

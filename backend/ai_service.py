@@ -10,8 +10,7 @@ from nfa.llm import GenerationError, explain_nfa, explain_trace, generate_nfa
 
 
 def _require_backend_key() -> None:
-    # Check before entering the legacy helper, whose Streamlit fallback is retained
-    # for the existing Streamlit application during migration.
+    # Check before calling the helper so the API reports missing backend config cleanly.
     if not os.getenv("GROQ_API_KEY"):
         raise HTTPException(status_code=503, detail="AI assistance is unavailable. Configure GROQ_API_KEY on the backend.")
 

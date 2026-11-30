@@ -106,22 +106,15 @@ TOOL_SCHEMA: dict[str, Any] = {
 
 
 def _api_key() -> str | None:
-    """Read Groq API key from environment, with optional Streamlit secrets fallback."""
-    key = os.getenv("GROQ_API_KEY")
-    if key:
-        return key
-    try:
-        import streamlit as st
-        return st.secrets.get("GROQ_API_KEY")
-    except Exception:
-        return None
+    """Read the Groq API key from the backend environment."""
+    return os.getenv("GROQ_API_KEY")
 
 
 def _make_client() -> Any:
     key = _api_key()
     if not key:
         raise RuntimeError(
-            "GROQ_API_KEY is missing. Set it in your environment or Streamlit secrets; "
+            "GROQ_API_KEY is missing. Set it in the backend environment; "
             "the rest of the simulator works without it."
         )
     try:

@@ -8,6 +8,7 @@ type Store = {
   input: string; simulation: Simulation | null; busy: boolean; notice: string | null; dark: boolean
   setNotice: (notice: string | null) => void; addState: (point: Point) => void; removeState: (id: string) => void
   setPosition: (id: string, point: Point) => void; setStart: (id: string) => void; setAccepting: (id: string, value: boolean) => void
+  renameState: (id: string, name: string) => void; setAlphabet: (symbols: string[]) => void; beginMove: () => void
   connect: (source: string, target: string) => void; updateEdge: (id: string, symbol: string) => void; removeEdge: (id: string) => void
   setTransitionCell: (source: string, symbol: string, targets: string[]) => void
   setSelection: (state: string | null, edge: string | null) => void; setInput: (input: string) => void
@@ -30,6 +31,22 @@ export const useStudio = create<Store>()(persist((set, get) => ({
   addState: point => { const s = get(); remember(s); let index = 0; while (s.automaton.states.some(state => state.id === `q${index}`)) index++; const id = `q${index}`; set({ automaton: { ...s.automaton, states: [...s.automaton.states, { id, accepting: false }] }, positions: { ...s.positions, [id]: point }, selectedState: id, selectedEdge: null, simulation: null }) },
   removeState: id => { const s = get(); if (s.automaton.states.length < 2) return; remember(s); const states = s.automaton.states.filter(q => q.id !== id); const positions = { ...s.positions }; delete positions[id]; set({ automaton: { ...s.automaton, states, startState: s.automaton.startState === id ? states[0].id : s.automaton.startState, transitions: s.automaton.transitions.filter(e => e.source !== id && e.target !== id) }, positions, selectedState: null, simulation: null }) },
   setPosition: (id, point) => set(s => ({ positions: { ...s.positions, [id]: point } })),
+  beginMove: () => { const s = get(); remember(s) },
+  renameState: (id, name) => {
+    const clean = name.trim()
+    const s = get()
+    if (!clean || clean === id) return
+    if (s.automaton.states.some(state => state.id === clean)) { set({ notice: `A state named ${clean} already exists.` }); return }
+    remember(s)
+    const positions = { ...s.positions, [clean]: s.positions[id] }
+    delete positions[id]
+    set({ automaton: { ...s.automaton, states: s.automaton.states.map(state => state.id === id ? { ...state, id: clean } : state), startState: s.automaton.startState === id ? clean : s.automaton.startState, transitions: s.automaton.transitions.map(edge => ({ ...edge, source: edge.source === id ? clean : edge.source, target: edge.target === id ? clean : edge.target })) }, positions, selectedState: clean, notice: null, simulation: null })
+  },
+  setAlphabet: symbols => {
+    const clean = [...new Set(symbols.map(symbol => symbol.trim()).filter(symbol => [...symbol].length === 1 && symbol !== 'ε'))].sort()
+    const s = get(); remember(s)
+    set({ automaton: { ...s.automaton, alphabet: clean, transitions: s.automaton.transitions.filter(edge => edge.symbol === 'ε' || clean.includes(edge.symbol)) }, simulation: null })
+  },
   setStart: id => { const s = get(); remember(s); set({ automaton: { ...s.automaton, startState: id } }) },
   setAccepting: (id, value) => { const s = get(); remember(s); set({ automaton: { ...s.automaton, states: s.automaton.states.map(q => q.id === id ? { ...q, accepting: value } : q) } }) },
   connect: (source, target) => { const s = get(); remember(s); const edge: Transition = { id: `t-${Date.now().toString(36)}-${++edgeCounter}`, source, target, symbol: s.automaton.alphabet[0] ?? 'a' }; set({ automaton: { ...s.automaton, alphabet: s.automaton.alphabet.length ? s.automaton.alphabet : [edge.symbol], transitions: [...s.automaton.transitions, edge] }, selectedEdge: edge.id, selectedState: null, simulation: null }) },

@@ -46,4 +46,32 @@ describe('canonical NFA editor model', () => {
     expect(wire.start_state).toBe('q0')
     expect(wire.accept_states).toEqual(['q1'])
   })
+
+  it('renames states without changing transition IDs or losing destinations', () => {
+    useStudio.getState().connect('q0', 'q1')
+    const edgeId = useStudio.getState().automaton.transitions[0].id
+    useStudio.getState().renameState('q0', 'start')
+    const model = useStudio.getState().automaton
+    expect(model.startState).toBe('start')
+    expect(model.transitions[0]).toMatchObject({ id: edgeId, source: 'start', target: 'q1' })
+    expect(toEngineModel(model).states).toContain('start')
+  })
+
+  it('removes transitions for deleted alphabet symbols and restores them with undo', () => {
+    useStudio.getState().connect('q0', 'q1')
+    useStudio.getState().setTransitionCell('q0', 'ε', ['q1'])
+    useStudio.getState().setAlphabet(['b'])
+    expect(useStudio.getState().automaton.alphabet).toEqual(['b'])
+    expect(useStudio.getState().automaton.transitions.map(edge => edge.symbol)).toEqual(['ε'])
+    useStudio.getState().undo()
+    expect(useStudio.getState().automaton.alphabet).toEqual(['a', 'b'])
+  })
+
+  it('records a whole state drag as one undoable layout change', () => {
+    useStudio.getState().beginMove()
+    useStudio.getState().setPosition('q0', { x: 20, y: 30 })
+    useStudio.getState().setPosition('q0', { x: 40, y: 50 })
+    useStudio.getState().undo()
+    expect(useStudio.getState().positions.q0).toEqual({ x: 0, y: 0 })
+  })
 })

@@ -138,7 +138,7 @@ async function api<T>(route: string, body?: unknown): Promise<T> {
 
 export default function App() {
   const { fitView, zoomIn, zoomOut, screenToFlowPosition } = useReactFlow()
-  const { automaton, positions, selectedState, selectedEdge, input, simulation, busy, notice, dark, setNotice, addState, removeState, setPosition, setStart, setAccepting, connect, updateEdge, removeEdge, setTransitionCell, setSelection, setInput, setSimulation, setBusy, load, toggleTheme, undo, redo } = useStudio()
+  const { automaton, positions, selectedState, selectedEdge, input, simulation, busy, notice, dark, setNotice, addState, removeState, setPosition, setStart, setAccepting, renameState, setAlphabet, beginMove, connect, updateEdge, removeEdge, setTransitionCell, setSelection, setInput, setSimulation, setBusy, load, toggleTheme, undo, redo } = useStudio()
   const [leftOpen, setLeftOpen] = useState(() => window.innerWidth >= 1120)
   const [rightOpen, setRightOpen] = useState(() => window.innerWidth >= 1120)
   const [fullscreen, setFullscreen] = useState(false)
@@ -148,6 +148,7 @@ export default function App() {
   const [resizing, setResizing] = useState(false)
   const [validation, setValidation] = useState<{ diagnostics: Array<{ code: string; severity: string; message: string }> } | null>(null)
   const [projectName, setProjectName] = useState('Untitled NFA')
+  const [alphabetText, setAlphabetText] = useState(automaton.alphabet.join(', '))
   const [description, setDescription] = useState('')
   const [examples, setExamples] = useState<any[]>([])
   const [examplesOpen, setExamplesOpen] = useState(false)
@@ -188,6 +189,7 @@ export default function App() {
     return () => { observer.disconnect(); cancelAnimationFrame(frame) }
   }, [fitView])
   useEffect(() => { setValidation(null) }, [automaton])
+  useEffect(() => { setAlphabetText(automaton.alphabet.join(', ')) }, [automaton.alphabet])
   useEffect(() => {
     if (!fullscreen) return
     const exitOnEscape = (event: KeyboardEvent) => { if (event.key === 'Escape') setFullscreen(false) }
@@ -339,7 +341,7 @@ export default function App() {
           <div className="canvas-tools"><button className="icon-button" title="Zoom out" aria-label="Zoom out" onClick={() => zoomOut({ duration: 120 })}><ZoomOut size={16} /></button><button className="icon-button" title="Zoom in" aria-label="Zoom in" onClick={() => zoomIn({ duration: 120 })}><ZoomIn size={16} /></button><button className="icon-button" title="Fit graph" aria-label="Fit graph" onClick={() => void fitView({ duration: 250, padding: 0.3, minZoom: 0.35, maxZoom: 1.05 })}><Gauge size={17} /></button><button className="icon-button" title={fullscreen ? 'Exit full screen' : 'Full screen'} aria-label="Toggle full screen" onClick={() => setFullscreen(!fullscreen)}><Maximize2 size={16} /></button><button className="icon-button" title="Simulation settings" onClick={() => { setSimulation(null); setPlaying(false); setPlaybackStep(0) }}><RotateCcw size={16} /></button>{!rightOpen && <button className="icon-button" title="Open inspector" aria-label="Open inspector" onClick={() => setRightOpen(true)}><PanelRightOpen size={17} /></button>}</div>
         </div>
         <div ref={canvasRef} className="canvas-wrap" onKeyDown={event => { if (event.key.toLowerCase() === 'n' && !(event.target instanceof HTMLInputElement)) addState({ x: 430, y: 240 }); if ((event.key === 'Delete' || event.key === 'Backspace') && selectedState) removeState(selectedState); if ((event.key === 'Delete' || event.key === 'Backspace') && selectedEdge) removeEdge(selectedEdge) }} tabIndex={0}>
-          <ReactFlow nodes={states} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} onNodesChange={nodeChanges} onConnect={onConnect} onNodeClick={onNodeClick} onEdgeClick={onEdgeClick} onPaneClick={event => { const now = Date.now(); if (now - lastPaneClick.current < 320) { addState(screenToFlowPosition({ x: event.clientX, y: event.clientY })); lastPaneClick.current = 0 } else lastPaneClick.current = now; setSelection(null, null) }} fitView fitViewOptions={{ padding: 0.3, minZoom: 0.35, maxZoom: 1.05 }} minZoom={0.2} maxZoom={2} defaultEdgeOptions={{ type: 'labeled' }} deleteKeyCode={['Backspace', 'Delete']}>
+          <ReactFlow nodes={states} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} onNodesChange={nodeChanges} onNodeDragStart={beginMove} onConnect={onConnect} onNodeClick={onNodeClick} onEdgeClick={onEdgeClick} onPaneClick={event => { const now = Date.now(); if (now - lastPaneClick.current < 320) { addState(screenToFlowPosition({ x: event.clientX, y: event.clientY })); lastPaneClick.current = 0 } else lastPaneClick.current = now; setSelection(null, null) }} fitView fitViewOptions={{ padding: 0.3, minZoom: 0.35, maxZoom: 1.05 }} minZoom={0.2} maxZoom={2} defaultEdgeOptions={{ type: 'labeled' }} deleteKeyCode={['Backspace', 'Delete']}>
             <Background color={dark ? '#303247' : '#e7e8f1'} gap={22} size={1} />
           </ReactFlow>
           <div className="canvas-hint"><span className="hint-dot" />Double click to add a state <span>·</span> Drag between handles to connect</div>
@@ -357,9 +359,10 @@ export default function App() {
       {rightOpen && <aside className="right-rail">
         <div className="properties-heading"><div><span className="eyebrow">INSPECTOR</span><h2>Properties</h2></div><button className="icon-button" onClick={() => setRightOpen(false)} title="Collapse properties"><PanelRightClose size={17} /></button></div>
         {selected && <div className="property-content"><div className="selected-card"><div className="state-glyph">{selected.accepting ? <span className="double-ring" /> : <span className="single-ring" />}</div><div><strong>{selected.id}</strong><small>{selected.id === automaton.startState ? 'Start state' : 'State'}</small></div><button className="icon-button danger-quiet" onClick={() => removeState(selected.id)} title="Delete state"><Trash2 size={16} /></button></div>
+          <label className="field-label">State name <input aria-label="State name" defaultValue={selected.id} key={selected.id} maxLength={64} onBlur={event => renameState(selected.id, event.target.value)} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }} /></label>
           <label className="toggle-row"><div><strong>Initial state</strong><small>Start processing here</small></div><input type="radio" name="initialState" checked={selected.id === automaton.startState} onChange={() => setStart(selected.id)} /></label>
           <label className="toggle-row"><div><strong>Accepting state</strong><small>Accept if input ends here</small></div><input type="checkbox" checked={selected.accepting} onChange={event => setAccepting(selected.id, event.target.checked)} /></label>
-          <div className="property-section"><div className="section-label"><span className="eyebrow">ALPHABET</span><span>{automaton.alphabet.length} symbols</span></div><div className="symbol-list">{automaton.alphabet.map(symbol => <span className="symbol-chip" key={symbol}>{symbol}</span>)}<span className="symbol-chip epsilon-chip">ε</span></div></div>
+          <div className="property-section"><div className="section-label"><span className="eyebrow">ALPHABET</span><span>{automaton.alphabet.length} symbols</span></div><label className="field-label">Symbols, comma separated <input aria-label="Alphabet symbols" value={alphabetText} onChange={event => setAlphabetText(event.target.value)} onBlur={() => setAlphabet(alphabetText.split(','))} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur() }} placeholder="0, 1" /></label><div className="symbol-list">{automaton.alphabet.map(symbol => <span className="symbol-chip" key={symbol}>{symbol}</span>)}<span className="symbol-chip epsilon-chip">ε</span></div><p className="helper-text">Each input symbol is one character. Removing a symbol also removes its transitions.</p></div>
         </div>}
         {edge && <div className="property-content"><div className="selected-card"><div className="edge-glyph"><GitBranch size={18} /></div><div><strong>Transition</strong><small>{edge.source} → {edge.target}</small></div><button className="icon-button danger-quiet" onClick={() => removeEdge(edge.id)} title="Delete transition"><Trash2 size={16} /></button></div><label className="field-label">Input symbol <input value={edgeSymbol} maxLength={8} onChange={event => setEdgeSymbol(event.target.value)} onBlur={() => updateEdge(edge.id, edgeSymbol)} onKeyDown={event => { if (event.key === 'Enter') updateEdge(edge.id, edgeSymbol) }} placeholder="0, 1, or ε" /></label><p className="helper-text">Use ε to move without consuming input. Multiple transitions between the same states remain separate.</p></div>}
         {!selected && !edge && <div className="empty-inspector"><div className="empty-orbit"><Waypoints size={21} /></div><strong>Select a state or transition</strong><p>Inspect state properties, update transitions, and see the live transition table here.</p></div>}

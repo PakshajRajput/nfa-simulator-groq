@@ -2,9 +2,10 @@
 from fastapi import HTTPException
 from pydantic import ValidationError
 from types import SimpleNamespace
+import re
 import pytest
 
-from backend.routes import batch_simulate, examples, health, pdf_report, router, simulate_nfa, validate_nfa, verify_suggestion
+from backend.routes import batch_simulate, examples, health, pdf_report, png_report, router, simulate_nfa, svg_report, validate_nfa, verify_suggestion
 from backend.ai_service import explain_automaton, generate_verified, suggest_improvements
 from backend.nfa_service import to_nfa
 from backend.schemas import AutomatonPayload, BatchSimulateRequest, PdfReportRequest, SimulateRequest, ValidateRequest, VerifySuggestionRequest
@@ -129,5 +130,31 @@ def test_batch_simulation_rejects_invalid_symbols_with_input_context():
 def test_pdf_report_contains_result_and_download_headers():
     response = pdf_report(PdfReportRequest(automaton=AutomatonPayload(**payload()), input="a", title="Test report"))
     assert response.media_type == "application/pdf"
-    assert response.headers["content-disposition"].endswith('filename="nfa-simulation-report.pdf"')
+    assert response.headers["content-disposition"].endswith('filename="nfa-quick-report.pdf"')
     assert response.body.startswith(b"%PDF")
+
+
+def test_quick_and_academic_pdf_reports_are_distinct():
+    automaton = AutomatonPayload(**payload())
+    quick = pdf_report(PdfReportRequest(automaton=automaton, input="a"))
+    academic = pdf_report(PdfReportRequest(automaton=automaton, input="a", report_type="academic"))
+    assert quick.headers["content-disposition"].endswith('filename="nfa-quick-report.pdf"')
+    assert academic.headers["content-disposition"].endswith('filename="nfa-academic-report.pdf"')
+    assert len(academic.body) > len(quick.body)
+
+
+def test_svg_and_high_resolution_png_reports_are_exported():
+    request = ValidateRequest(automaton=AutomatonPayload(**payload()))
+    svg = svg_report(request)
+    png = png_report(request)
+    assert svg.media_type == "image/svg+xml" and b"<svg" in svg.body
+    assert png.media_type == "image/png" and png.body.startswith(b"\x89PNG\r\n\x1a\n")
+
+
+def test_academic_pdf_trace_tables_paginate():
+    looping = {"states": ["s"], "alphabet": ["a"], "start_state": "s", "accept_states": ["s"],
+               "transitions": {"s": {"a": ["s"]}}}
+    response = pdf_report(PdfReportRequest(automaton=AutomatonPayload(**looping), input="a" * 700, report_type="academic"))
+    assert response.body.startswith(b"%PDF")
+    page_count = re.search(rb"/Count\s+(\d+)", response.body)
+    assert page_count and int(page_count.group(1)) > 1

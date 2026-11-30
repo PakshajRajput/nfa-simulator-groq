@@ -158,6 +158,7 @@ export default function App() {
   const [projectMenuOpen, setProjectMenuOpen] = useState(false)
   const [storageStatus, setStorageStatus] = useState('Opening projects…')
   const [storageReady, setStorageReady] = useState(false)
+  const [reportMode, setReportMode] = useState<'quick' | 'academic'>('quick')
   const [viewport, setSavedViewport] = useState<Viewport>({ x: 0, y: 0, zoom: 1 })
   const repository = useRef<ProjectRepository | null>(null)
   const [alphabetText, setAlphabetText] = useState(automaton.alphabet.join(', '))
@@ -452,17 +453,29 @@ export default function App() {
   const exportPdf = async () => {
     setBusy(true); setNotice(null)
     try {
-      const response = await fetch(`${API}/api/reports/pdf`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ automaton: toEngineModel(automaton), input, title: `${projectName} — Simulation Report` }) })
+      const response = await fetch(`${API}/api/reports/pdf`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ automaton: toEngineModel(automaton), input, title: `${projectName} — ${reportMode === 'academic' ? 'Academic' : 'Quick'} Report`, report_type: reportMode }) })
       if (!response.ok) {
         let message = `Report generation failed (${response.status})`
         try { const error = await response.json(); message = typeof error.detail === 'string' ? error.detail : error.detail?.message || message } catch { /* Keep the status message. */ }
         throw new Error(message)
       }
       const url = URL.createObjectURL(await response.blob())
-      const link = document.createElement('a'); link.href = url; link.download = `${projectName.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'nfa'}-report.pdf`; link.click()
+      const link = document.createElement('a'); link.href = url; link.download = `${projectName.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'nfa'}-${reportMode}-report.pdf`; link.click()
       window.setTimeout(() => URL.revokeObjectURL(url), 1000)
-      setNotice('PDF report downloaded with the formal NFA definition and simulation trace.')
+      setNotice(`${reportMode === 'academic' ? 'Academic' : 'Quick'} PDF report downloaded.`)
     } catch (error) { setNotice(error instanceof Error ? error.message : 'PDF report generation failed.') }
+    finally { setBusy(false) }
+  }
+  const exportDiagram = async (format: 'svg' | 'png') => {
+    setBusy(true); setNotice(null)
+    try {
+      const response = await fetch(`${API}/api/reports/${format}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ automaton: toEngineModel(automaton) }) })
+      if (!response.ok) { const error = await response.json().catch(() => ({})); throw new Error(typeof error.detail === 'string' ? error.detail : `Diagram export failed (${response.status})`) }
+      const url = URL.createObjectURL(await response.blob())
+      const link = document.createElement('a'); link.href = url; link.download = `${projectName.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'nfa'}.${format}`; link.click()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+      setNotice(`${format.toUpperCase()} diagram exported.`)
+    } catch (error) { setNotice(error instanceof Error ? error.message : `Could not export ${format.toUpperCase()}.`) }
     finally { setBusy(false) }
   }
   const loadExamples = async () => {
@@ -517,7 +530,8 @@ export default function App() {
         <button className="icon-button" title="Undo" aria-label="Undo" onClick={undo}><Undo2 size={17} /></button><button className="icon-button" title="Redo" aria-label="Redo" onClick={redo}><Redo2 size={17} /></button><span className="toolbar-separator" />
         <button className="icon-button" title={dark ? 'Switch to light theme' : 'Switch to dark theme'} onClick={toggleTheme}>{dark ? <Sun size={17} /> : <Moon size={17} />}</button>
         <button className="button button-quiet" onClick={exportJson}><Download size={15} /> Export</button>
-        <button className="button button-quiet report-button" onClick={exportPdf} disabled={busy} title="Download a PDF simulation report"><FileDown size={15} /> PDF report</button>
+        <select className="report-mode" aria-label="PDF report type" value={reportMode} onChange={event => setReportMode(event.target.value as 'quick' | 'academic')}><option value="quick">Quick</option><option value="academic">Academic</option></select>
+        <button className="button button-quiet report-button" onClick={exportPdf} disabled={busy} title="Download a PDF simulation report"><FileDown size={15} /> PDF</button><button className="button button-quiet diagram-export" onClick={() => void exportDiagram('svg')} disabled={busy}>SVG</button><button className="button button-quiet diagram-export" onClick={() => void exportDiagram('png')} disabled={busy}>PNG</button>
         <label className="button button-primary upload-button"><Upload size={15} /> Import<input type="file" accept="application/json,.json" onChange={event => importJson(event.target.files?.[0])} /></label>
       </div>
     </header>

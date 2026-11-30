@@ -88,4 +88,8 @@ class PdfReportRequest(BaseModel):
     automaton: AutomatonPayload
     input: str = Field(max_length=10000)
     title: str = Field(default="NFA Simulation Report", min_length=1, max_length=160)
+    report_type: str = Field(default="quick", pattern="^(quick|academic)$")
+    description: str = Field(default="", max_length=4000)
+    accepted_examples: list[str] = Field(default_factory=list, max_length=20)
+    rejected_examples: list[str] = Field(default_factory=list, max_length=20)
 

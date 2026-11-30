@@ -9,7 +9,7 @@ from nfa.core import AutomatonError
 
 from .ai_service import compare_sample_languages, explain_automaton, explain_run, generate_verified, suggest_improvements
 from .nfa_service import diagnose, to_nfa
-from .report_service import create_pdf_report
+from .report_service import create_pdf_report, png_response, svg_response
 from .schemas import BatchSimulateRequest, ExplainRequest, ExplainTraceRequest, GenerateRequest, PdfReportRequest, SimulateRequest, SuggestRequest, ValidateRequest, VerifySuggestionRequest
 
 router = APIRouter(prefix="/api")
@@ -94,5 +94,16 @@ def examples() -> list[dict[str, Any]]:
 
 @router.post("/reports/pdf")
 def pdf_report(request: PdfReportRequest):
-    return create_pdf_report(to_nfa(request.automaton), request.input, request.title)
+    return create_pdf_report(to_nfa(request.automaton), request.input, request.title, request.report_type,
+                             request.description, request.accepted_examples, request.rejected_examples)
+
+
+@router.post("/reports/svg")
+def svg_report(request: ValidateRequest):
+    return svg_response(to_nfa(request.automaton))
+
+
+@router.post("/reports/png")
+def png_report(request: ValidateRequest):
+    return png_response(to_nfa(request.automaton))
 

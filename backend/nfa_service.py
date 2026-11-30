@@ -47,5 +47,13 @@ def diagnose(nfa: NFA) -> list[dict[str, str]]:
                             "message": f"State {state!r} cannot reach an accepting state."})
     if not nfa.accept_states:
         diagnostics.append({"code": "no_accept_states", "severity": "warning", "message": "This NFA has no accepting states."})
+    for state in sorted(nfa.states):
+        if not nfa.transitions.get(state):
+            diagnostics.append({"code": "no_outgoing_transitions", "severity": "info", "state": state,
+                                "message": f"State {state!r} has no outgoing transitions."})
+    used_symbols = {symbol for row in nfa.transitions.values() for symbol in row if symbol != "ε"}
+    for symbol in sorted(nfa.alphabet - used_symbols):
+        diagnostics.append({"code": "unused_alphabet_symbol", "severity": "info", "symbol": symbol,
+                            "message": f"Alphabet symbol {symbol!r} is not used by any transition."})
     return diagnostics
 

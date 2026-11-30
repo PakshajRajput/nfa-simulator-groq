@@ -3,6 +3,7 @@ import { ReactFlow, Background, Handle, Position, BaseEdge, EdgeLabelRenderer, u
 import { Activity, Bot, Check, ChevronDown, CircleHelp, Download, FileDown, FlaskConical, Gauge, GitBranch, Maximize2, Moon, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Pause, Play, Plus, Redo2, RotateCcw, Sparkles, StepBack, StepForward, Sun, Trash2, Undo2, Upload, Waypoints, X, ZoomIn, ZoomOut } from 'lucide-react'
 import { useStudio } from './store'
 import { toEngineModel, type Automaton, type Simulation } from './model'
+import { randomTestStrings } from './testStrings'
 
 const API = import.meta.env.VITE_API_URL || 'http://localhost:8000'
 
@@ -153,6 +154,11 @@ export default function App() {
   const [description, setDescription] = useState('')
   const [proposal, setProposal] = useState<AiProposal | null>(null)
   const [aiExplanation, setAiExplanation] = useState('')
+  const [batchText, setBatchText] = useState('')
+  const [batchCount, setBatchCount] = useState(20)
+  const [batchMaxLength, setBatchMaxLength] = useState(8)
+  const [batchSeed, setBatchSeed] = useState('')
+  const [batchResults, setBatchResults] = useState<{ input: string; accepted: boolean; final_states: string[] }[]>([])
   const [examples, setExamples] = useState<any[]>([])
   const [examplesOpen, setExamplesOpen] = useState(false)
   const [edgeSymbol, setEdgeSymbol] = useState('')
@@ -191,7 +197,7 @@ export default function App() {
     observer.observe(element)
     return () => { observer.disconnect(); cancelAnimationFrame(frame) }
   }, [fitView])
-  useEffect(() => { setValidation(null) }, [automaton])
+  useEffect(() => { setValidation(null); setBatchResults([]) }, [automaton])
   useEffect(() => {
     const current = JSON.stringify(toEngineModel(automaton))
     setProposal(value => value ? { ...value, stale: value.baseFingerprint !== current } : value)
@@ -244,6 +250,27 @@ export default function App() {
     try { setSimulation(await api<Simulation>('/api/nfa/simulate', { automaton: toEngineModel(automaton), input })); setPlaybackStep(0); setPlaying(true) }
     catch (error) { setNotice(error instanceof Error ? error.message : 'Simulation could not run.') }
     finally { setBusy(false) }
+  }
+  const runBatch = async (inputs: string[]) => {
+    if (!inputs.length) { setNotice('Enter at least one test string. Use ε on a line for the empty string.'); return }
+    if (inputs.length > 200) { setNotice('Batch testing supports at most 200 strings at a time.'); return }
+    setBusy(true); setNotice(null)
+    try {
+      const result = await api<{ results: typeof batchResults }>('/api/nfa/batch-simulate', { automaton: toEngineModel(automaton), inputs })
+      setBatchResults(result.results)
+    } catch (error) { setNotice(error instanceof Error ? error.message : 'Batch simulation failed.') }
+    finally { setBusy(false) }
+  }
+  const runManualBatch = () => {
+    const inputs = batchText.split(/\r?\n/).filter(line => line.trim() !== '').map(line => line.trim() === 'ε' || line.trim().toLowerCase() === 'epsilon' ? '' : line)
+    void runBatch(inputs)
+  }
+  const runRandomBatch = () => {
+    const requestedSeed = batchSeed.trim() ? Number(batchSeed) : undefined
+    if (requestedSeed !== undefined && !Number.isSafeInteger(requestedSeed)) { setNotice('Seed must be a whole number.'); return }
+    const { seed, strings } = randomTestStrings(automaton.alphabet, Math.max(1, Math.min(200, batchCount)), Math.max(0, Math.min(64, batchMaxLength)), requestedSeed)
+    setBatchSeed(String(seed))
+    void runBatch(strings)
   }
   const restart = () => { setPlaying(false); setPlaybackStep(0) }
   const stepForward = () => { setPlaying(false); setPlaybackStep(step => Math.min(step + 1, Math.max(0, (simulation?.trace.length ?? 1) - 1))) }
@@ -396,6 +423,7 @@ export default function App() {
             <div className="sim-controls"><span className="input-prefix">INPUT</span><input value={input} onChange={event => setInput(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') run() }} placeholder="Enter a string…" aria-label="Simulation input" /><button className="button button-primary run-button" disabled={busy} onClick={run}><Play size={14} fill="currentColor" />{busy ? 'Running…' : 'Run'}</button></div>
             <button className="text-button" onClick={() => setSimulation(null)}>Clear</button>
           </div>
+          <details className="batch-panel"><summary>Batch and random string testing</summary><div className="batch-editor"><label>One string per line<textarea value={batchText} onChange={event => setBatchText(event.target.value)} placeholder={'01\n001\nε'} rows={3} /></label><button className="button button-quiet" onClick={runManualBatch} disabled={busy}>Test entered strings</button><div className="random-controls"><label>Count<input type="number" min="1" max="200" value={batchCount} onChange={event => setBatchCount(Number(event.target.value))} /></label><label>Max length<input type="number" min="0" max="64" value={batchMaxLength} onChange={event => setBatchMaxLength(Number(event.target.value))} /></label><label>Seed<input type="number" value={batchSeed} onChange={event => setBatchSeed(event.target.value)} placeholder="optional" /></label><button className="button button-secondary" onClick={runRandomBatch} disabled={busy}>Generate and test</button></div>{batchResults.length > 0 && <div className="batch-results"><strong>{batchResults.filter(result => result.accepted).length} accepted · {batchResults.filter(result => !result.accepted).length} rejected</strong>{batchResults.map((result, index) => <span key={`${result.input}-${index}`} className={result.accepted ? 'accepted' : 'rejected'}><code>{result.input || 'ε'}</code>{result.accepted ? 'Accepted' : 'Rejected'}</span>)}</div>}</div></details>
           {simulation && <><div className="playback-row"><div className="playback-controls"><button className="icon-button" onClick={restart} title="Restart" aria-label="Restart"><RotateCcw size={15} /></button><button className="icon-button" onClick={stepBackward} title="Previous step" aria-label="Previous step"><StepBack size={15} /></button><button className="icon-button playback-primary" onClick={() => setPlaying(!playing)} title={playing ? 'Pause' : 'Play'} aria-label={playing ? 'Pause' : 'Play'}>{playing ? <Pause size={15} /> : <Play size={14} fill="currentColor" />}</button><button className="icon-button" onClick={stepForward} title="Next step" aria-label="Next step"><StepForward size={15} /></button><label className="speed-control">Speed <input type="range" min="180" max="1200" step="60" value={1380 - playbackSpeed} onChange={event => setPlaybackSpeed(1380 - Number(event.target.value))} /></label><span className={`verdict ${simulation.accepted ? 'accepted' : 'rejected'}`}>{simulation.accepted ? <Check size={14} /> : <X size={14} />}{simulation.accepted ? 'Accepted' : 'Rejected'}</span><span className="step-counter">Step {playbackStep}/{Math.max(0, simulation.trace.length - 1)}</span></div></div><div className="sim-tabs"><button className={simTab === 'trace' ? 'selected' : ''} onClick={() => setSimTab('trace')}>Execution trace</button><button className={simTab === 'tree' ? 'selected' : ''} onClick={() => setSimTab('tree')}>Computation tree</button></div><div className="sim-detail-scroll">{simTab === 'trace' ? <><div className="trace-steps"><div className="trace-start">{automaton.startState}</div>{simulation.trace.slice(1).map(step => <button className={`trace-step ${playbackStep === step.step ? 'trace-current' : ''}`} key={step.step} onClick={() => { setPlaying(false); setPlaybackStep(step.step) }}><span className="trace-symbol">{step.symbol}</span><span className="trace-state">{`{${step.after_epsilon_closure.join(', ') || '∅'}}`}</span></button>)}</div><table className="trace-table"><thead><tr><th>Step</th><th>Read</th><th>States before</th><th>After symbol</th><th>After ε closure</th></tr></thead><tbody>{simulation.trace.map(step => <tr key={step.step} className={playbackStep === step.step ? 'current' : ''} onClick={() => { setPlaying(false); setPlaybackStep(step.step) }}><td>{step.step}</td><td>{step.symbol || '—'}</td><td>{`{${step.before_epsilon_closure.join(', ') || '∅'}}`}</td><td>{`{${step.after_consuming.join(', ') || '∅'}}`}</td><td>{`{${step.after_epsilon_closure.join(', ') || '∅'}}`}</td></tr>)}</tbody></table><div className="trace-move-details">{simulation.trace.map(step => <details key={`moves-${step.step}`}><summary>Step {step.step} transition details</summary><p>Transitions taken: {(step.transitions_taken ?? []).map(move => `${move.from} —${move.symbol}→ ${move.to}`).join(", ") || "none"}</p><p>Epsilon moves: {(step.epsilon_transitions ?? []).map(move => `${move.from} —ε→ ${move.to}`).join(", ") || "none"}</p></details>)}</div></> : computation && <div className="computation-tree"><TreeBranch node={computation.root} />{computation.truncated && <p className="tree-truncated">Tree shortened after 180 configurations.</p>}</div>}</div></>}
         </section>
       </main>

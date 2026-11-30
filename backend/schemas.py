@@ -1,5 +1,5 @@
 """Pydantic request contracts for the NFA Studio API."""
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class AutomatonPayload(BaseModel):
@@ -11,6 +11,16 @@ class AutomatonPayload(BaseModel):
     accept_states: list[str]
     transitions: dict[str, dict[str, list[str]]]
 
+    @model_validator(mode="after")
+    def unique_definitions(self):
+        if len(self.states) != len(set(self.states)):
+            raise ValueError("State names must be unique.")
+        if len(self.alphabet) != len(set(self.alphabet)):
+            raise ValueError("Alphabet symbols must be unique.")
+        if len(self.accept_states) != len(set(self.accept_states)):
+            raise ValueError("Accepting states must be unique.")
+        return self
+
 
 class SimulateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -18,6 +28,19 @@ class SimulateRequest(BaseModel):
     automaton: AutomatonPayload
     input: str = Field(max_length=10000)
     include_path: bool = True
+
+
+class BatchSimulateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    automaton: AutomatonPayload
+    inputs: list[str] = Field(min_length=1, max_length=200)
+
+    @model_validator(mode="after")
+    def bounded_inputs(self):
+        if any(len(word) > 10000 for word in self.inputs):
+            raise ValueError("Each test string is limited to 10000 characters.")
+        return self
 
 
 class ValidateRequest(BaseModel):

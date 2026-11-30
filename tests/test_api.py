@@ -4,10 +4,10 @@ from pydantic import ValidationError
 from types import SimpleNamespace
 import pytest
 
-from backend.routes import examples, health, pdf_report, router, simulate_nfa, validate_nfa, verify_suggestion
+from backend.routes import batch_simulate, examples, health, pdf_report, router, simulate_nfa, validate_nfa, verify_suggestion
 from backend.ai_service import explain_automaton, generate_verified, suggest_improvements
 from backend.nfa_service import to_nfa
-from backend.schemas import AutomatonPayload, PdfReportRequest, SimulateRequest, ValidateRequest, VerifySuggestionRequest
+from backend.schemas import AutomatonPayload, BatchSimulateRequest, PdfReportRequest, SimulateRequest, ValidateRequest, VerifySuggestionRequest
 
 
 def payload(transitions=None):
@@ -71,7 +71,16 @@ def test_validate_reuses_engine_and_returns_diagnostics():
     body = validate_nfa(ValidateRequest(automaton=AutomatonPayload(**payload())))
     assert body["valid"] is True
     assert body["automaton"]["transitions"]["s"]["ε"] == ["f"]
-    assert {item["code"] for item in body["diagnostics"]} == {"unreachable_state"}
+    assert {item["code"] for item in body["diagnostics"]} >= {
+        "unreachable_state", "no_outgoing_transitions",
+    }
+
+
+def test_unused_alphabet_symbol_is_only_a_nonblocking_diagnostic():
+    automaton = payload() | {"alphabet": ["a", "b"]}
+    body = validate_nfa(ValidateRequest(automaton=AutomatonPayload(**automaton)))
+    assert body["valid"] is True
+    assert any(item["code"] == "unused_alphabet_symbol" and item["symbol"] == "b" for item in body["diagnostics"])
 
 
 def test_simulation_includes_epsilon_trace_and_accepting_path():
@@ -96,6 +105,25 @@ def test_unknown_json_fields_are_rejected():
     malformed = payload() | {"positions": {"s": {"x": 1}}}
     with pytest.raises(ValidationError):
         AutomatonPayload(**malformed)
+
+
+def test_duplicate_state_definitions_are_rejected():
+    with pytest.raises(ValidationError, match="State names must be unique"):
+        AutomatonPayload(states=["q", "q"], alphabet=[], start_state="q", accept_states=[], transitions={})
+
+
+def test_batch_simulation_uses_engine_and_preserves_empty_input():
+    request = BatchSimulateRequest(automaton=AutomatonPayload(**payload()), inputs=["", "a", "aa"])
+    result = batch_simulate(request)
+    assert [row["input"] for row in result["results"]] == ["", "a", "aa"]
+    assert result["accepted_count"] + result["rejected_count"] == 3
+
+
+def test_batch_simulation_rejects_invalid_symbols_with_input_context():
+    with pytest.raises(HTTPException) as error:
+        batch_simulate(BatchSimulateRequest(automaton=AutomatonPayload(**payload()), inputs=["a", "b"]))
+    assert error.value.status_code == 422
+    assert error.value.detail["input"] == "b"
 
 
 def test_pdf_report_contains_result_and_download_headers():

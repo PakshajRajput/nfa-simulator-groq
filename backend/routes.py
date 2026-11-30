@@ -10,7 +10,7 @@ from nfa.core import AutomatonError
 from .ai_service import compare_sample_languages, explain_automaton, explain_run, generate_verified, suggest_improvements
 from .nfa_service import diagnose, to_nfa
 from .report_service import create_pdf_report
-from .schemas import ExplainRequest, ExplainTraceRequest, GenerateRequest, PdfReportRequest, SimulateRequest, SuggestRequest, ValidateRequest, VerifySuggestionRequest
+from .schemas import BatchSimulateRequest, ExplainRequest, ExplainTraceRequest, GenerateRequest, PdfReportRequest, SimulateRequest, SuggestRequest, ValidateRequest, VerifySuggestionRequest
 
 router = APIRouter(prefix="/api")
 
@@ -43,6 +43,20 @@ def simulate_nfa(request: SimulateRequest) -> dict[str, Any]:
             "accepting_path": result.accepting_path,
             "frames": [{"step": frame.step, "message": frame.message, "active_states": sorted(frame.active),
                         "final": frame.final, "outcome": frame.outcome} for frame in frames]}
+
+
+@router.post("/nfa/batch-simulate")
+def batch_simulate(request: BatchSimulateRequest) -> dict[str, Any]:
+    nfa = to_nfa(request.automaton)
+    results = []
+    for word in request.inputs:
+        try:
+            result = nfa.simulate(word, include_path=False)
+        except AutomatonError as exc:
+            raise HTTPException(status_code=422, detail={"input": word, "message": str(exc)}) from exc
+        results.append({"input": word, "accepted": result.accepted, "final_states": sorted(result.final_states)})
+    return {"results": results, "accepted_count": sum(item["accepted"] for item in results),
+            "rejected_count": sum(not item["accepted"] for item in results)}
 
 
 @router.post("/nfa/generate")

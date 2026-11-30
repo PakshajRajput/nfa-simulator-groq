@@ -30,6 +30,11 @@ Return the requested tool input exactly in the schema.
 The automaton format is states (array of names), alphabet (array of one-character symbols),
 transitions (object: source -> symbol -> array of destination states), start_state, accept_states.
 Use the literal "ε" for epsilon transitions; epsilon is not part of alphabet.
+Teaching principles to follow:
+1. Start with the smallest possible accepted string.
+2. Introduce nondeterministic guesses where useful (e.g. for substrings, state p0 loops on all symbols and additionally branches on 'a' guessing the substring starts).
+3. Use self-loops for arbitrary prefix or suffix absorption; do not create duplicate states.
+4. Missing transitions are completely valid in an NFA (do NOT add dead states).
 Prefer a compact NFA that uses nondeterministic branching (several destinations for one
 state and symbol) and epsilon-transitions where natural, rather than a fully deterministic
 DFA. Use as few states as possible. If the language is inherently deterministic (for example
@@ -39,7 +44,10 @@ Use one start state. Include 4 to 6 accepted_examples and 4 to 6 rejected_exampl
 all strings over the declared alphabet, and a one-line explanation.
 Accepted examples must be accepted by your automaton; rejected examples must be rejected.
 If you receive validation errors or failing strings, fix the automaton and examples rather
-than repeating the same answer. The Python verifier is authoritative for the supplied examples. If possible, also provide a regular-expression field describing the same language; it will be checked independently against your NFA for all strings up to length 6.
+than repeating the same answer. The Python verifier is authoritative for the supplied examples.
+For parity/counting languages (e.g. 'even 0s and even 1s', 'divisible by 3'), model each remainder/parity combination as a state (e.g. 4 states for (even/odd 0s, even/odd 1s)).
+For 'starts and ends with X' (e.g. 'starts and ends with 1'), remember that the single-symbol string '1' starts AND ends with '1'.
+If possible, also provide a regular-expression field describing the same language; it will be checked independently against your NFA for all strings up to length 6.
 """
 
 
@@ -56,6 +64,10 @@ class GenerationResult:
     regex_verification_status: str = "not_run"
     regex: str | None = None
     audit_warnings: list[str] = field(default_factory=list)
+    smallest_accepted_string: str = ""
+    intuition: str = ""
+    state_roles: dict[str, str] = field(default_factory=dict)
+    nondeterminism_explanation: str = ""
 
 
 class GenerationError(RuntimeError):
@@ -86,15 +98,21 @@ TOOL_SCHEMA: dict[str, Any] = {
             "start_state": {"type": "string"},
             "accept_states": {"type": "array", "items": {"type": "string"}},
             "accepted_examples": {
-                "type": "array", "minItems": 4, "maxItems": 6,
+                "type": "array",
                 "items": {"type": "string"},
+                "description": "Representative strings that must be accepted by the automaton.",
             },
             "rejected_examples": {
-                "type": "array", "minItems": 4, "maxItems": 6,
+                "type": "array",
                 "items": {"type": "string"},
+                "description": "Representative strings that must be rejected by the automaton.",
             },
             "explanation": {"type": "string"},
             "regex": {"type": "string", "description": "Optional regular expression for the same language, using |, *, +, ?, parentheses, and concatenation."},
+            "smallest_accepted_string": {"type": "string", "description": "Smallest accepted string in the language."},
+            "intuition": {"type": "string", "description": "Core construction strategy and intuition."},
+            "state_roles": {"type": "object", "additionalProperties": {"type": "string"}, "description": "State-by-state roles."},
+            "nondeterminism_explanation": {"type": "string", "description": "Explanation of nondeterministic branching points."},
         },
         "required": [
             "states", "alphabet", "transitions", "start_state", "accept_states",
@@ -361,6 +379,11 @@ concatenation (write symbols next to each other), and the postfix operators *, +
 NOT supported: '.', character classes like [01], counts like {2}, anchors, \\d, or an empty group.
 Spell alphabets out as unions, e.g. every binary string is (0|1)*. For an optional part use ?.
 Example: binary strings ending in 01 -> (0|1)*01. Strings containing 101 -> (0|1)*101(0|1)*.
+Classic complex patterns:
+- Even 0s and even 1s -> ((00|11)|(01|10)(00|11)*(01|10))*
+- Starts and ends with 1 (including single '1') -> 1|1(0|1)*1
+- Starts and ends with same symbol -> 0|1|0(0|1)*0|1(0|1)*1
+- No consecutive 1s -> (0|10)*1?
 Every symbol used in your examples must appear somewhere in the regex.
 Read 'X followed later by Y' as non-overlapping occurrences: Y must start after X has ended.
 There is NO negation or complement operator. For 'not' conditions (e.g. does not end with 01),
@@ -377,8 +400,8 @@ REGEX_TOOL_SCHEMA: dict[str, Any] = {
         "type": "object",
         "properties": {
             "regex": {"type": "string", "description": "Regex using only literals, ( ), |, *, +, ? and concatenation."},
-            "accepted_examples": {"type": "array", "minItems": 4, "maxItems": 6, "items": {"type": "string"}},
-            "rejected_examples": {"type": "array", "minItems": 4, "maxItems": 6, "items": {"type": "string"}},
+            "accepted_examples": {"type": "array", "items": {"type": "string"}},
+            "rejected_examples": {"type": "array", "items": {"type": "string"}},
             "explanation": {"type": "string"},
         },
         "required": ["regex", "accepted_examples", "rejected_examples", "explanation"],
@@ -482,6 +505,7 @@ def generate_nfa_from_regex(
         "content": f"Write a regular expression for this language description:\n{description.strip()}",
     }]
     last_errors: list[str] = []
+    best_unverified: tuple[NFA, dict[str, Any], str, list[str]] | None = None
 
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
@@ -508,6 +532,10 @@ def generate_nfa_from_regex(
             except Exception as exc:
                 nfa = None
                 errors = [f"Regex error: {exc}"]
+            if nfa is not None and errors:
+                # Built from the regex but the model's own examples disagree: remember it, so a final
+                # failure still returns an NFA (clearly flagged) instead of nothing.
+                best_unverified = (nfa, data, pattern, errors.copy())
             audit_issues: list[str] = []
             audit_result: Any = None   # None = not run, list = ran, str = skipped with a reason
             if audit and not errors and nfa is not None:
@@ -577,6 +605,21 @@ def generate_nfa_from_regex(
                 messages.append({"role": "user",
                                  "content": "Please retry the tool call. Previous error: " + last_errors[0]})
 
+    if best_unverified is not None:
+        built, built_data, built_pattern, built_errors = best_unverified
+        rows = language_sample(built)
+        return GenerationResult(
+            nfa=built,
+            explanation=str(built_data.get("explanation", "")).strip(),
+            # Engine-derived examples, so what is displayed is always true for this NFA.
+            accepted_examples=[w for w, ok in rows if ok][:5],
+            rejected_examples=[w for w, ok in rows if not ok][:5],
+            attempt_log=attempt_log,
+            verification_passed=False,
+            regex_verification_status="unverified: NFA built from the regex, but the model's own examples disagreed with it",
+            regex=built_pattern,
+            audit_warnings=built_errors,
+        )
     summary = "; ".join(last_errors) if last_errors else "No valid generation was returned."
     tried = [entry["regex"] for entry in attempt_log if entry.get("regex")]
     raise GenerationError(

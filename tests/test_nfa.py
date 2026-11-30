@@ -7,10 +7,12 @@ from types import SimpleNamespace
 import pytest
 
 from nfa.core import NFA, AutomatonError
-from nfa.convert import nfa_to_dfa, dfa_accepts, is_deterministic, automaton_kind
+from nfa.convert import nfa_to_dfa, dfa_accepts, is_deterministic, automaton_kind, language_sample
 from nfa.llm import generate_nfa, generate_nfa_from_regex, GenerationError
 from nfa.regex import regex_to_nfa
 from nfa.compact import compact_nfa
+from nfa.anim import build_frames
+from nfa.viz import nfa_to_dot
 
 
 def make_ends_with_01():
@@ -358,22 +360,30 @@ def test_regex_route_invalid_regex_then_valid_retries():
     assert result.attempt_log[0]["status"] == "failed"
 
 
-def test_regex_route_wrong_regex_fails_cleanly_after_three_attempts():
+def test_regex_route_wrong_examples_return_flagged_unverified_nfa_after_three_attempts():
     wrong = _regex_payload("a*")
     client = FakeRegexClient([wrong, wrong, wrong])
-    with pytest.raises(GenerationError, match="after 3 attempts"):
-        generate_nfa_from_regex("strings ending in ab", client=client)
+    result = generate_nfa_from_regex("strings ending in ab", client=client)
     assert len(client.calls) == 3
+    assert result.verification_passed is False
+    assert result.regex == "a*"
+    assert result.regex_verification_status.startswith("unverified:")
+    assert result.audit_warnings and any("Example" in w or "outside the alphabet" in w for w in result.audit_warnings)
+    # Displayed examples are engine-derived, so they are true for the returned NFA.
+    assert result.accepted_examples   # a* over {a} rejects nothing, so no rejected examples exist
+    assert all(result.nfa.simulate(w, include_path=False).accepted for w in result.accepted_examples)
+    assert not any(result.nfa.simulate(w, include_path=False).accepted for w in result.rejected_examples)
 
 
-def test_regex_route_failure_carries_attempt_log_and_asks_which_side_is_wrong():
-    wrong = _regex_payload("a*")
-    client = FakeRegexClient([wrong, wrong, wrong])
-    with pytest.raises(GenerationError) as info:
+def test_regex_route_raises_with_attempt_log_when_no_regex_ever_compiles():
+    bad = _regex_payload("(a|b")
+    client = FakeRegexClient([bad, bad, bad])
+    with pytest.raises(GenerationError, match="after 3 attempts") as info:
         generate_nfa_from_regex("strings ending in ab", client=client)
     error = info.value
+    assert len(client.calls) == 3
     assert len(error.attempt_log) == 3
-    assert error.attempt_log[0]["regex"] == "a*"
+    assert error.attempt_log[0]["regex"] == "(a|b"
     assert "Regexes tried" in str(error)
     follow_up = [m["content"] for m in client.calls[1]["messages"] if m.get("role") == "user"][-1]
     assert "example label is wrong" in follow_up
@@ -447,3 +457,137 @@ def test_compact_nfa_random_regexes_match_python_re():
         for word in words({"a", "b"}, 5):
             if set(word) <= compact.alphabet:
                 assert compact.simulate(word, include_path=False).accepted == (re.fullmatch(pattern, word) is not None), (pattern, word)
+
+
+def test_epsilon_aliases_in_json_are_normalised():
+    data = {"states": ["s", "f"], "alphabet": ["a"], "start_state": "s", "accept_states": ["f"],
+            "transitions": {"s": {"eps": ["f"]}}}
+    nfa = NFA.from_dict(data)
+    assert nfa.transitions["s"] == {"ε": {"f"}}
+    assert nfa.simulate("").accepted
+    for alias in ("epsilon", "EPSILON", "lambda", "λ", "ϵ", "ε"):
+        data["transitions"] = {"s": {alias: ["f"]}}
+        assert NFA.from_dict(data).transitions["s"] == {"ε": {"f"}}
+    # 'e' must stay a normal symbol: it can be part of the alphabet.
+    data["alphabet"] = ["e"]
+    data["transitions"] = {"s": {"e": ["f"]}}
+    assert NFA.from_dict(data).transitions["s"] == {"e": {"f"}}
+
+
+def test_epsilon_aliases_merge_with_real_epsilon_key():
+    data = {"states": ["s", "f", "g"], "alphabet": ["a"], "start_state": "s", "accept_states": ["f"],
+            "transitions": {"s": {"ε": ["f"], "eps": ["g"]}}}
+    assert NFA.from_dict(data).transitions["s"] == {"ε": {"f", "g"}}
+
+
+def test_epsilon_nfa_mode_keeps_epsilon_moves():
+    result = generate_nfa_from_regex("ends with ab", compact=False, client=FakeRegexClient([_regex_payload()]))
+    assert result.verification_passed
+    assert any("ε" in row for row in result.nfa.transitions.values())
+    compact_result = generate_nfa_from_regex("ends with ab", compact=True, client=FakeRegexClient([_regex_payload()]))
+    assert not any("ε" in row for row in compact_result.nfa.transitions.values())
+
+
+class FakeAuditClient(FakeGroqClient):
+    """submit_regex calls get regex payloads; submit_audit calls get audit payloads."""
+
+    def __init__(self, payloads, audits):
+        super().__init__(payloads)
+        self.audits = list(audits)
+
+    def create(self, **kwargs):
+        self.calls.append(kwargs)
+        name = kwargs["tool_choice"]["function"]["name"]
+        payload = self.audits.pop(0) if name == "submit_audit" else self.payloads.pop(0)
+        call = SimpleNamespace(id="t1", function=SimpleNamespace(name=name, arguments=json.dumps(payload)))
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(tool_calls=[call], content=None))])
+
+
+Q10_CORRECT = _regex_payload("(0|1)*01(0|1)*10(0|1)*", ["0110", "01010", "00110", "011100"], ["", "010", "1010", "0101"])
+Q10_LOOSE = _regex_payload("(0|1)*0(0|1)*1(0|1)*0(0|1)*", ["010", "0110", "1010", "0010"], ["", "0", "011", "111"])
+FLAG_010 = {"mislabeled": [{"string": "010", "correct_label": "reject", "reason": "the middle 1 would be shared"}]}
+
+
+def test_language_sample_lists_every_short_string_shortest_first():
+    rows = language_sample(make_ends_with_01())
+    assert len(rows) == 63 and rows[0] == ("", False)
+    assert ("01", True) in rows and ("0", False) in rows and ("11001", True) in rows
+    assert [len(w) for w, _ in rows] == sorted(len(w) for w, _ in rows)
+
+
+def test_audit_catches_overlap_error_that_the_models_own_examples_missed():
+    client = FakeAuditClient([Q10_LOOSE, Q10_CORRECT], [FLAG_010, {"mislabeled": []}])
+    result = generate_nfa_from_regex("contains 01 followed later by 10", client=client, audit=True)
+    assert result.regex == "(0|1)*01(0|1)*10(0|1)*"
+    assert result.nfa.simulate("0110").accepted and not result.nfa.simulate("010").accepted
+    assert result.attempt_log[0]["status"] == "failed" and result.attempt_log[0]["audit"]
+    feedback = next(m["content"] for m in client.calls[2]["messages"] if m.get("role") == "tool")
+    assert "'010'" in feedback and "accepts" in feedback
+    assert result.audit_warnings == []
+
+
+def test_audit_ignores_flags_for_unknown_strings_or_labels_that_match_the_nfa():
+    bogus = {"mislabeled": [
+        {"string": "0000000000", "correct_label": "accept", "reason": "not in the table"},
+        {"string": "0110", "correct_label": "accept", "reason": "already accepted"},
+    ]}
+    client = FakeAuditClient([Q10_CORRECT], [bogus])
+    result = generate_nfa_from_regex("01 then later 10", client=client, audit=True)
+    assert len(client.calls) == 2 and result.audit_warnings == []
+
+
+def test_audit_flag_on_last_attempt_is_returned_as_warning_not_failure():
+    client = FakeAuditClient([Q10_LOOSE] * 3, [FLAG_010] * 3)
+    result = generate_nfa_from_regex("01 then later 10", client=client, audit=True)
+    assert len(client.calls) == 6
+    assert result.audit_warnings and "'010'" in result.audit_warnings[0]
+
+
+def test_audit_failure_is_skipped_not_fatal():
+    client = FakeAuditClient([Q10_CORRECT], [])      # audit call raises IndexError
+    result = generate_nfa_from_regex("01 then later 10", client=client, audit=True)
+    assert result.verification_passed
+    assert str(result.attempt_log[0]["audit"]).startswith("Independent review skipped")
+
+
+def test_animation_frames_follow_the_trace_and_end_with_the_verdict():
+    nfa = make_ends_with_01()
+    frames = build_frames(nfa, "101", nfa.simulate("101"))
+    assert [f.step for f in frames] == [0, 1, 2, 3]
+    assert [f.final for f in frames] == [False, False, False, True]
+    assert frames[0].active == {"q0"}
+    assert frames[2].active == {"q0", "q1"}               # after reading 1, 0
+    assert frames[-1].outcome == "accepted" and "q2" in frames[-1].active
+    assert "ACCEPTED" in frames[-1].message
+    assert all(f.outcome is None for f in frames[:-1])
+    # tape: the symbol read in this step is highlighted, earlier ones are greyed
+    assert "#FFD54F" in frames[1].tape_html and "#E0E0E0" in frames[2].tape_html
+
+
+def test_animation_stops_early_when_every_path_dies():
+    nfa = NFA({"q0", "q1"}, {"a", "b"}, {"q0": {"a": {"q1"}}}, "q0", {"q1"})
+    frames = build_frames(nfa, "abb", nfa.simulate("abb"))
+    assert len(frames) == 3                                # stops at the first step with no active state
+    assert frames[-1].active == set() and frames[-1].final
+    assert frames[-1].outcome == "rejected" and "No active states" in frames[-1].message
+
+
+def test_animation_mentions_epsilon_moves_and_handles_empty_input():
+    nfa = NFA({"s", "f"}, {"a"}, {"s": {"ε": {"f"}}}, "s", {"f"})
+    frames = build_frames(nfa, "", nfa.simulate(""))
+    assert len(frames) == 1 and frames[0].final and frames[0].outcome == "accepted"
+    assert "ε-moves immediately add {f}" in frames[0].message
+    assert "empty input" in frames[0].tape_html
+
+
+def test_animation_escapes_html_in_the_input_tape():
+    nfa = NFA({"q"}, {"<"}, {"q": {"<": {"q"}}}, "q", {"q"})
+    assert "&lt;" in build_frames(nfa, "<", nfa.simulate("<"))[0].tape_html
+
+
+def test_diagram_colours_active_states_by_outcome():
+    nfa = make_ends_with_01()
+    assert "#90CAF9" in nfa_to_dot(nfa, active_states={"q0"})                          # running: blue
+    accepted = nfa_to_dot(nfa, active_states={"q0", "q2"}, outcome="accepted")
+    assert accepted.count("#A5D6A7") == 1 and "#90CAF9" in accepted                  # only the accepting state is green
+    assert "#EF9A9A" in nfa_to_dot(nfa, active_states={"q0"}, outcome="rejected")      # rejected: red
